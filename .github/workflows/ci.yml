@@ -1,0 +1,156 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MIX_ENV: test
+  # Schedulers otherwise busy-wait between tests, as in Alternera's CI.
+  ELIXIR_ERL_OPTIONS: "+sbwt none +sbwtdcpu none +sbwtdio none"
+
+jobs:
+  # The Camel host: the runtime library installed in the local Maven
+  # repository, then plugin_host built against it. Its target/lib is the
+  # classpath the Camel package's host tests run, handed to them as an
+  # artifact.
+  camel-host:
+    name: Camel host
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/setup-java@v5
+      with:
+        distribution: temurin
+        java-version: "21"
+        cache: maven
+        cache-dependency-path: |
+          alternera_plugin_camel/host_runtime/pom.xml
+          alternera_plugin_camel/plugin_host/pom.xml
+    - name: Build the runtime and plugin_host
+      run: alternera_plugin_camel/build_hosts.sh
+    - uses: actions/upload-artifact@v4
+      with:
+        name: camel-host-lib
+        path: alternera_plugin_camel/plugin_host/target/lib/
+        if-no-files-found: error
+        retention-days: 7
+
+  # Each package is a Mix project of its own, tested with the SDK's kit and
+  # no proxy around. The Camel package's host tests run real JVMs on the
+  # host built above.
+  test:
+    name: ${{ matrix.project }}
+    needs: camel-host
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        project:
+          - alternera_plugin_hosts
+          - alternera_plugin_camel
+          - alternera_plugin_command
+
+    defaults:
+      run:
+        working-directory: ${{ matrix.project }}
+
+    steps:
+    - uses: actions/checkout@v5
+    - uses: erlef/setup-beam@v1
+      with:
+        otp-version: "29.1.2"
+        elixir-version: "1.20.4-otp-29"
+    - uses: actions/setup-java@v5
+      if: matrix.project == 'alternera_plugin_camel'
+      with:
+        distribution: temurin
+        java-version: "21"
+    - uses: actions/download-artifact@v4
+      if: matrix.project == 'alternera_plugin_camel'
+      with:
+        name: camel-host-lib
+        path: alternera_plugin_camel/plugin_host/target/lib/
+    - uses: actions/cache@v4
+      with:
+        path: |
+          ${{ matrix.project }}/deps
+          ${{ matrix.project }}/_build
+        key: ${{ matrix.project }}-${{ runner.os }}-${{ hashFiles(format('{0}/mix.exs', matrix.project), 'alternera_plugin_hosts/mix.exs') }}
+    - run: mix deps.get
+    - run: mix compile --warnings-as-errors
+    - run: mix format --check-formatted
+    - name: mix test
+      run: |
+        set -o pipefail
+        mix test --warnings-as-errors 2>&1 | tee /tmp/test.txt
+    # A skipped host test is a failure here: the host was built above.
+    - name: No host test skipped
+      if: matrix.project == 'alternera_plugin_camel'
+      run: |
+        if grep -qE '[1-9][0-9]* skipped' /tmp/test.txt; then
+          echo "::error::host tests skipped although the host was built"; exit 1
+        fi
+
+  # Sobelow over each package, at the gate Alternera's CI kept for them
+  # before they moved here: medium threshold, failing on a high finding.
+  sobelow:
+    name: Sobelow
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v5
+    - uses: erlef/setup-beam@v1
+      with:
+        otp-version: "29.1.2"
+        elixir-version: "1.20.4-otp-29"
+    - run: mix archive.install hex sobelow --force
+    - name: Scan each package
+      run: |
+        for project in alternera_plugin_hosts alternera_plugin_camel alternera_plugin_command; do
+          echo "::group::$project"
+          (cd "$project" && mix sobelow --threshold medium --exit=high --skip -i Config.CSP,Config.HTTPS --compact) || exit 1
+          echo "::endgroup::"
+        done
+
+  # The internals book renders without a warning.
+  docs:
+    name: Internals docs
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v5
+    - run: sudo gem install --no-document asciidoctor
+    - run: asciidoctor -o /dev/null --failure-level=WARN docs/internals.adoc
+
+  # What `mix hex.build` would publish, with the runtime named by version
+  # as on Hex: catches missing files or metadata before a release.
+  package:
+    name: Hex packages
+    runs-on: ubuntu-latest
+    env:
+      MIX_ENV: dev
+      ALTERNERA_CAMEL_PUBLISH: "1"
+    steps:
+    - uses: actions/checkout@v5
+    - uses: erlef/setup-beam@v1
+      with:
+        otp-version: "29.1.2"
+        elixir-version: "1.20.4-otp-29"
+    - name: Build each package
+      run: |
+        for project in alternera_plugin_hosts alternera_plugin_camel alternera_plugin_command; do
+          echo "::group::$project"
+          (cd "$project" && mix hex.build --output /tmp/"$project".tar) || exit 1
+          tar -xOf /tmp/"$project".tar metadata.config | grep -q 'Apache-2.0' || { echo "$project is not Apache-2.0"; exit 1; }
+          for file in LICENSE NOTICE; do
+            tar -xOf /tmp/"$project".tar contents.tar.gz | tar -tz | grep -qx "$file" || { echo "$project ships no $file"; exit 1; }
+          done
+          echo "::endgroup::"
+        done
+        # The Camel host is built from the sources the package ships.
+        tar -xOf /tmp/alternera_plugin_camel.tar contents.tar.gz | tar -tz | grep -qx plugin_host/pom.xml \
+          || { echo "alternera_plugin_camel ships no plugin_host"; exit 1; }

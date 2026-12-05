@@ -1,0 +1,22 @@
+= Alternera Camel and Command Internals
+:doctype: book
+:toc: left
+:toclevels: 3
+:sectanchors:
+:sectlinks:
+:icons: font
+:source-highlighter: rouge
+:experimental:
+
+How the plugin hosts' runtime and the two plugins built on it work: the
+chapters next to each package's code, gathered here. They left Alternera's
+plugins book
+(https://github.com/10e-ab/alternera/blob/main/docs/internals/plugins.adoc[Alternera Plugins Internals])
+with the packages, and link back into Alternera's guides where they lean on
+the proxy.
+
+include::../alternera_plugin_hosts/docs/internals.adoc[]
+
+include::../alternera_plugin_camel/docs/internals.adoc[]
+
+include::../alternera_plugin_command/docs/internals.adoc[]
