@@ -768,7 +768,8 @@ off the LiveView once the YAML editor has opened (`written_routes_open`;
 before that nothing in the page hears the push) and again when the host
 changes, adds the tenant's variable and secret names
 (`Plugin.Secret.names/1`, from the records' keys and secret flags
-through `Pipelines.Hooks.variable_names/2`: no value is read or
+through `Pipelines.Hooks.variable_names_everywhere/1`, every
+environment's names together: no value is read or
 decrypted) as `variables`, the step's input rows (`{name, as}`) as
 `inputs` and the last check's routes as `routes`, and pushes the lot as
 the editor's schema (`"written_routes:schema"`). A fetch first pushes an
