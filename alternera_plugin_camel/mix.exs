@@ -1,7 +1,7 @@
 defmodule AlterneraPluginCamel.MixProject do
   use Mix.Project
 
-  @version "0.9.0"
+  @version "0.9.1"
   @source_url "https://github.com/10e-ab/alternera-camel"
 
   def project do
