@@ -27,9 +27,9 @@ defmodule AlterneraPluginHosts.MixProject do
 
   defp deps do
     [
-      sdk(:alternera_plugin_sdk),
+      sdk(:alternera_plugin_sdk, "~> 0.10.1"),
       # The step editor core (`PluginHosts.StepEditor`).
-      sdk(:alternera_plugin_editor),
+      sdk(:alternera_plugin_editor, "~> 0.10.0"),
       # MessagePack payloads of a host over Ports (`PluginHosts.Frame`).
       {:msgpax, "~> 2.4"},
       # The per-start certificate of a host over HTTPS (`PluginHosts.Host`).
@@ -62,10 +62,10 @@ defmodule AlterneraPluginHosts.MixProject do
   # while a contract and this code change together. Overridden only from a
   # checkout, where the SDK's packages name each other by path: Hex refuses
   # to build a package with an overridden dependency.
-  defp sdk(app) do
+  defp sdk(app, requirement) do
     case System.get_env("ALTERNERA_SDK_PATH") do
       unset when unset in [nil, ""] ->
-        {app, "~> 0.10.0"}
+        {app, requirement}
 
       checkout ->
         # Absolute only: Mix evaluates a package's mix.exs from that package's

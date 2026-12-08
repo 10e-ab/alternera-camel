@@ -106,17 +106,29 @@ defmodule Alternera.Plugins.CamelSettingsTest do
   end
 
   test "a lenient load keeps each row's stored index: its template and its errors" do
+    # The schema refuses the first row and the step the third and fourth:
+    # each is skipped by where it is stored, and the second keeps its place.
     inputs = [
       %{"name" => "1bad", "value" => "v"},
       %{"name" => "id", "value" => "${path.id}"},
-      %{"name" => "id", "value" => "again"}
+      %{"name" => "id", "value" => "again"},
+      %{"name" => "CamelSqlQuery", "value" => "v"}
     ]
 
-    assert {:error, ["input 3: id is passed twice"]} =
+    assert {:ok, %{inputs: [%{name: "id", at: ["inputs", 1, "value"]}]}, skipped} =
              Camel.load(Map.put(@base, "inputs", inputs))
 
-    assert {:ok, %{inputs: [%{name: "id", at: ["inputs", 1, "value"]}]}, [_skipped]} =
-             Camel.load(Map.put(@base, "inputs", Enum.take(inputs, 2)))
+    assert ["skipped: input 1: name must match" <> _ | rest] = skipped
+
+    assert Enum.sort(rest) == [
+             "skipped: input 3: id is passed twice",
+             "skipped: input 4: name CamelSqlQuery is a name the Camel host reserves"
+           ]
+  end
+
+  test "a step error outside any row still refuses a load" do
+    assert {:error, ["route must name a route of the routes written here" <> _]} =
+             Camel.load(Map.merge(@base, %{"route" => "a:b", "definition" => "- route: {}"}))
   end
 
   describe "the source" do

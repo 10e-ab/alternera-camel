@@ -35,8 +35,8 @@ defmodule AlterneraPluginCommand.MixProject do
 
   defp deps do
     [
-      sdk(:alternera_plugin_sdk),
-      sdk(:alternera_plugin_editor),
+      sdk(:alternera_plugin_sdk, "~> 0.10.1"),
+      sdk(:alternera_plugin_editor, "~> 0.10.0"),
       # The plugin hosts' runtime and the step it runs.
       sibling(:alternera_plugin_hosts),
       {:ex_doc, "~> 0.34", only: :dev, runtime: false}
@@ -76,10 +76,10 @@ defmodule AlterneraPluginCommand.MixProject do
   # while a contract and this code change together. Overridden only from a
   # checkout, where the SDK's packages name each other by path: Hex refuses
   # to build a package with an overridden dependency.
-  defp sdk(app) do
+  defp sdk(app, requirement) do
     case System.get_env("ALTERNERA_SDK_PATH") do
       unset when unset in [nil, ""] ->
-        {app, "~> 0.10.0"}
+        {app, requirement}
 
       checkout ->
         # Absolute only: Mix evaluates a package's mix.exs from that package's
