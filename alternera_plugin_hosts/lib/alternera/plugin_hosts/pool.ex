@@ -208,9 +208,11 @@ defmodule Alternera.PluginHosts.Pool do
   @doc """
   Calls `op` on a ready member of pool `name` (see `Host.call/4`; options
   `:deadline_ms`, `:registry` and `:definition`, a `PluginHosts.Definition`
-  the operation is in). Returns what the member returned, or `{:error,
-  :no_ready_host}`. With no ready member it waits for one to start
-  (see "Starting on demand"), within the deadline.
+  the operation is in). Returns what the member returned, `{:error,
+  :host_busy}` when the members it tried were at their calls in flight
+  (the pool is saturated, never sent), or `{:error, :no_ready_host}`.
+  With no ready member it waits for one to start (see "Starting on
+  demand"), within the deadline.
   """
   @spec call(term(), String.t(), term(), keyword()) :: {:ok, map()} | {:error, term()}
   def call(name, op, input, opts \\ []) do
@@ -241,6 +243,14 @@ defmodule Alternera.PluginHosts.Pool do
 
             call_within(name, registry, call, deadline, rewaits - 1)
 
+          {:refused, :host_busy} ->
+            Logger.warning(
+              "Plugin host pool #{label_of(name, registry)}: every member is at its calls in " <>
+                "flight; #{op} refused"
+            )
+
+            {:error, :host_busy}
+
           {:refused, reason} ->
             no_member(name, registry, op, reason)
 
@@ -252,6 +262,11 @@ defmodule Alternera.PluginHosts.Pool do
         no_member(name, registry, op, reason)
     end
   end
+
+  # The refusal a caller is told: busy when any member was at its calls
+  # in flight, since the pool is then saturated, not without a host.
+  defp busiest(:host_busy, _reason), do: :host_busy
+  defp busiest(_last, reason), do: reason
 
   defp no_member(name, registry, op, last) do
     Logger.warning(
@@ -357,7 +372,7 @@ defmodule Alternera.PluginHosts.Pool do
   # `{:refused, last}` once every member refused the call unsent.
   defp attempt([], _name, _op, _input, _opts, _deadline, last), do: {:refused, last}
 
-  defp attempt(members, name, op, input, opts, deadline, _last) do
+  defp attempt(members, name, op, input, opts, deadline, last) do
     left = deadline - now()
 
     if left <= 0 do
@@ -368,7 +383,16 @@ defmodule Alternera.PluginHosts.Pool do
       case call_member(pid, op, input, Keyword.put(opts, :deadline_ms, left), deadline) do
         {:error, reason} = error ->
           if Host.not_sent?(reason),
-            do: attempt(List.delete(members, member), name, op, input, opts, deadline, reason),
+            do:
+              attempt(
+                List.delete(members, member),
+                name,
+                op,
+                input,
+                opts,
+                deadline,
+                busiest(last, reason)
+              ),
             else: error
 
         reply ->
@@ -417,14 +441,15 @@ defmodule Alternera.PluginHosts.Pool do
   A ready member of pool `name` that serves calls over HTTP, picked as
   `call/4` picks one and counting the caller's call until `checkin/1`:
   `{:ok, %{pid, ref, port, protocols, token, cert, left_ms}}` (`left_ms`
-  what is left of the deadline after any wait), or `{:error,
+  what is left of the deadline after any wait), `{:error, :host_busy}`
+  (every member is at its calls in flight), or `{:error,
   :no_ready_host}` (no ready member has an HTTP endpoint). A member that
   stopped being ready since its registration is passed over. With no
   ready member it waits for one to start (see "Starting on demand").
   Options: `:registry`, `:deadline_ms` (how long it may wait, default
   5000).
   """
-  @spec checkout(term(), keyword()) :: {:ok, map()} | {:error, :no_ready_host}
+  @spec checkout(term(), keyword()) :: {:ok, map()} | {:error, :no_ready_host | :host_busy}
   def checkout(name, opts \\ []) do
     registry = Keyword.get(opts, :registry, @registry)
     deadline = now() + Keyword.get(opts, :deadline_ms, 5_000)
@@ -458,6 +483,14 @@ defmodule Alternera.PluginHosts.Pool do
 
         checkout_within(name, registry, deadline, rewaits - 1)
 
+      {:refused, :host_busy} ->
+        Logger.warning(
+          "Plugin host pool #{label_of(name, registry)}: every member is at its calls in " <>
+            "flight; an HTTP call refused"
+        )
+
+        {:error, :host_busy}
+
       {:refused, _reason} ->
         Logger.warning(
           "Plugin host pool #{label_of(name, registry)}: no ready member serves HTTP"
@@ -469,7 +502,7 @@ defmodule Alternera.PluginHosts.Pool do
 
   defp claim([], _pool, last), do: {:refused, last}
 
-  defp claim(members, {name, registry} = pool, _last) do
+  defp claim(members, {name, registry} = pool, last) do
     {pid, {_index, _counters, endpoint}} = member = pick(members)
 
     case Host.begin_http(pid) do
@@ -481,7 +514,7 @@ defmodule Alternera.PluginHosts.Pool do
           "Plugin host pool #{label_of(name, registry)}: member refused: #{inspect(reason)}"
         )
 
-        claim(List.delete(members, member), pool, reason)
+        claim(List.delete(members, member), pool, busiest(last, reason))
     end
   end
 

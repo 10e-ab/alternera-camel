@@ -96,6 +96,13 @@ final class WrittenRoutes {
     private final WrittenBeans beans;
     private final WrittenDatabases databases;
     private final Map<String, Definition> definitions = new HashMap<>();
+    // The defines under way, by hash: a second define of the same document
+    // waits for the first's outcome instead of starting its routes again.
+    private final Map<String, java.util.concurrent.CompletableFuture<Map<String, Object>>> defining =
+            new HashMap<>();
+    // The evictions under way, by hash: a define of an evicted document
+    // waits until its routes, beans and scrub are gone, which share its hash.
+    private final Map<String, java.util.concurrent.CompletableFuture<Void>> removing = new HashMap<>();
     // Held while routes are added to or removed from the context. The
     // monitor of this object guards the definitions alone, so a check,
     // which holds no definition, never makes a call's acquire wait.
@@ -149,23 +156,97 @@ final class WrittenRoutes {
      * Defines the document under {@code hash}, or finds it defined already:
      * {@code {"routes": [names], "inputs": {name: [inputs]}}}. The caller
      * holds the runtime's read lock, so a reload does not run meanwhile.
+     *
+     * <p>The monitor guards the definitions only, never the load, the beans
+     * or the routes' start: a call's {@link #acquire} of another document
+     * does not wait for a define that starts slowly. A define of a hash
+     * another define is under way for waits for that one's outcome; one of
+     * a hash being evicted waits until it is gone. The limit counts the
+     * defines under way: the idle definitions past it are evicted before
+     * the routes start.
      */
-    synchronized Map<String, Object> define(String hash, String tenant, String text, Map<String, String> values)
+    Map<String, Object> define(String hash, String tenant, String text, Map<String, String> values)
             throws WrittenGuard.Refused {
         if (!HASH.matcher(hash).matches()) throw new WrittenGuard.Refused("the hash is 32 lower-case hex digits");
-        Definition existing = definitions.get(hash);
-        if (existing != null) {
-            existing.lastUsed = System.nanoTime();
-            return existing.answer;
+        java.util.concurrent.CompletableFuture<Map<String, Object>> mine =
+                new java.util.concurrent.CompletableFuture<>();
+        List<Definition> evicted;
+        while (true) {
+            java.util.concurrent.CompletableFuture<Void> evicting;
+            java.util.concurrent.CompletableFuture<Map<String, Object>> theirs;
+            synchronized (this) {
+                Definition existing = definitions.get(hash);
+                if (existing != null) {
+                    existing.lastUsed = System.nanoTime();
+                    return existing.answer;
+                }
+                evicting = removing.get(hash);
+                theirs = evicting == null ? defining.get(hash) : null;
+                if (evicting == null && theirs == null) {
+                    evicted = evict(rules.maxDefinitions() - 1 - defining.size());
+                    for (Definition d : evicted) removing.put(d.hash, new java.util.concurrent.CompletableFuture<>());
+                    defining.put(hash, mine);
+                    break;
+                }
+            }
+            if (theirs != null) return outcome(theirs);
+            evicting.join();
         }
+        try {
+            removeEvicted(evicted);
+            Map<String, Object> answer = defineNow(hash, tenant, text, values);
+            mine.complete(answer);
+            return answer;
+        } catch (WrittenGuard.Refused | RuntimeException | Error e) {
+            mine.completeExceptionally(e);
+            throw e;
+        } finally {
+            synchronized (this) {
+                defining.remove(hash);
+            }
+        }
+    }
 
+    // The routes, beans and scrub of the definitions a define evicted, let
+    // go outside the monitor, as a define's start is.
+    private void removeEvicted(List<Definition> evicted) {
+        for (Definition oldest : evicted) {
+            try {
+                remove(oldest.routeIds);
+                forget(oldest.hash);
+                System.err.printf("plugin host: evicted written definition %s of tenant %s%n", oldest.hash,
+                        oldest.tenant);
+            } finally {
+                java.util.concurrent.CompletableFuture<Void> done;
+                synchronized (this) {
+                    done = removing.remove(oldest.hash);
+                }
+                done.complete(null);
+            }
+        }
+    }
+
+    // What another define of the same document came to.
+    private static Map<String, Object> outcome(java.util.concurrent.CompletableFuture<Map<String, Object>> define)
+            throws WrittenGuard.Refused {
+        try {
+            return define.join();
+        } catch (java.util.concurrent.CompletionException e) {
+            if (e.getCause() instanceof WrittenGuard.Refused refused) throw refused;
+            if (e.getCause() instanceof RuntimeException runtime) throw runtime;
+            if (e.getCause() instanceof Error error) throw error;
+            throw e;
+        }
+    }
+
+    private Map<String, Object> defineNow(String hash, String tenant, String text, Map<String, String> values)
+            throws WrittenGuard.Refused {
         WrittenGuard.Parsed parsed = WrittenGuard.text(text, values, rules);
         List<RouteDefinition> routes = load(hash, parsed.routes());
         List<String> names = WrittenGuard.model(routes, rules.withBeans(parsed.beanNames()));
         WrittenGuard.componentDefaults(context, routes, rules);
         List<WrittenBeans.Resolved> resolved = beans.resolve(parsed.beans(), values);
 
-        evict(rules.maxDefinitions() - 1);
         // Routes may log as they start: the log scrubs the values already,
         // and goes on doing so while the definition is held.
         Scrubber scrubber = Scrubber.of(values);
@@ -181,7 +262,9 @@ final class WrittenRoutes {
         }
         Map<String, Object> answer;
         try {
-            answer = held(hash, tenant, names, byId, scrubber);
+            synchronized (this) {
+                answer = held(hash, tenant, names, byId, scrubber);
+            }
         } catch (RuntimeException | Error e) {
             // Installed but not held: nothing would ever evict the routes
             // or let go of the values.
@@ -571,20 +654,21 @@ final class WrittenRoutes {
         databases.clear();
     }
 
-    // Removes the least recently used idle definitions until at most `keep`
-    // remain (or none is idle).
-    private void evict(int keep) {
+    // Takes the least recently used idle definitions out until at most
+    // `keep` remain (or none is idle): the caller lets go of what they hold
+    // (`removeEvicted`). Called with the monitor held.
+    private List<Definition> evict(int keep) {
+        List<Definition> out = new ArrayList<>();
         while (definitions.size() > keep) {
             Definition oldest = null;
             for (Definition d : definitions.values()) {
                 if (d.inFlight == 0 && (oldest == null || d.lastUsed < oldest.lastUsed)) oldest = d;
             }
-            if (oldest == null) return;
+            if (oldest == null) break;
             definitions.remove(oldest.hash);
-            remove(oldest.routeIds);
-            forget(oldest.hash);
-            System.err.printf("plugin host: evicted written definition %s of tenant %s%n", oldest.hash, oldest.tenant);
+            out.add(oldest);
         }
+        return out;
     }
 
     // What a definition holds besides its routes, let go: its beans and

@@ -158,6 +158,23 @@ defmodule Alternera.Plugins.Camel.InboxTest do
       assert handles(Inbox.take(inbox, 5, 0)) == ~w(b)
     end
 
+    test "a slow extend holds up no take", %{host: host} do
+      inbox = start_inbox(host, beat_ms: 50)
+      push(inbox, ~w(a))
+
+      answer(host, fn %{"verb" => "extend", "holds" => holds} ->
+        Process.sleep(2_000)
+        {:values, %{"results" => Enum.map(holds, &%{"handle" => &1["handle"], "ok" => true})}}
+      end)
+
+      Inbox.opened(inbox, "s1")
+      assert_receive {:source_call, %{"verb" => "extend"}}, 500
+
+      taken = Task.async(fn -> Inbox.take(inbox, 5, 0) end)
+      assert {:ok, result} = Task.yield(taken, 500), "the take waited for the extend"
+      assert handles(result) == ~w(a)
+    end
+
     test "loses the session when the host no longer knows it", %{host: host} do
       inbox = start_inbox(host, beat_ms: 50)
       answer(host, fn _request -> {:refused, "unknown_session", "no session s1"} end)

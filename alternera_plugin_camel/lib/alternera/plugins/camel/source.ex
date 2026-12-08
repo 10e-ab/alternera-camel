@@ -58,6 +58,7 @@ defmodule Alternera.Plugins.Camel.Source do
   @behaviour Alternera.Plugin.Provisional.Source
 
   alias Alternera.Plugin.Body
+  alias Alternera.Plugin.Settings
   alias Alternera.Plugin.Provisional.Outbound
   alias Alternera.Plugin.Provisional.Source, as: Contract
   alias Alternera.PluginHosts
@@ -93,6 +94,8 @@ defmodule Alternera.Plugins.Camel.Source do
         label: "Host",
         type: :string,
         required: true,
+        trim: true,
+        pattern: PluginHosts.name_pattern(),
         description:
           "The Camel host whose route feeds the source: one of the tenant's. A pulled source needs one whose protocol serves HTTP."
       },
@@ -101,6 +104,8 @@ defmodule Alternera.Plugins.Camel.Source do
         label: "Source",
         type: :string,
         required: true,
+        trim: true,
+        pattern: Regex.source(@name),
         description:
           "The source's name: its route ends at `alternera:source:<name>` and consumes with the settings its component needs (RabbitMQ: `acknowledgeMode=MANUAL&asyncConsumer=true&prefetchCount={{alternera:source:prefetch}}`)."
       },
@@ -110,66 +115,29 @@ defmodule Alternera.Plugins.Camel.Source do
         type: :enum,
         required: false,
         values: @deliveries,
+        default: "push",
         description:
           "How the messages reach the proxy: `push` (the default), the host sends each one as it comes, up to the messages the trigger holds at once; `pull`, the trigger long-polls the host, which must serve HTTP."
       }
     ]
   end
 
+  # A source has no Configuration step to fill a field: every required one is.
   @impl true
-  def source_init(settings) when is_map(settings) do
-    checks = [
-      host(Map.get(settings, "host")),
-      name(Map.get(settings, "source")),
-      delivery(Map.get(settings, "delivery"))
-    ]
+  def source_init(settings) do
+    case Settings.cast_schema(source_schema(), settings, configurable: []) do
+      {:ok, %Settings{values: values}} ->
+        {:ok,
+         %{
+           host: values["host"],
+           source: values["source"],
+           delivery: String.to_existing_atom(values["delivery"])
+         }}
 
-    case for({:error, message} <- checks, do: message) do
-      [] ->
-        [{:ok, host}, {:ok, source}, {:ok, delivery}] = checks
-        {:ok, %{host: host, source: source, delivery: delivery}}
-
-      messages ->
-        {:error, messages}
+      {:error, errors} ->
+        {:error, Enum.map(errors, &Settings.message(source_schema(), &1))}
     end
   end
-
-  defp host(host) when is_binary(host) do
-    host = String.trim(host)
-
-    cond do
-      host == "" -> {:error, "host is required: the Camel host whose route feeds the source"}
-      PluginHosts.name?(host) -> {:ok, host}
-      true -> {:error, "host #{inspect(host)} is not a host's name"}
-    end
-  end
-
-  defp host(_host), do: {:error, "host is required: the Camel host whose route feeds the source"}
-
-  defp name(name) when is_binary(name) do
-    name = String.trim(name)
-
-    cond do
-      name == "" ->
-        {:error, "source is required: the name its route ends at, alternera:source:<name>"}
-
-      Regex.match?(@name, name) ->
-        {:ok, name}
-
-      true ->
-        {:error, "source #{inspect(name)} is not a source's name: letters, digits, . _ and -"}
-    end
-  end
-
-  defp name(_name),
-    do: {:error, "source is required: the name its route ends at, alternera:source:<name>"}
-
-  defp delivery(nil), do: {:ok, :push}
-  defp delivery("push"), do: {:ok, :push}
-  defp delivery("pull"), do: {:ok, :pull}
-
-  defp delivery(other),
-    do: {:error, "delivery #{inspect(other)} is not one of #{Enum.join(@deliveries, ", ")}"}
 
   @impl true
   def capabilities(_opts),

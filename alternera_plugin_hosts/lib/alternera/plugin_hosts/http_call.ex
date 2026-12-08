@@ -270,6 +270,11 @@ defmodule Alternera.PluginHosts.HttpCall do
 
       {:error, :no_ready_host} ->
         {{:error, "unavailable", "plugin host #{name} has no ready member serving HTTP"}, [], nil}
+
+      {:error, :host_busy} ->
+        {{:error, "unavailable",
+          "plugin host #{name} cannot take the call: every member is at its calls in flight"}, [],
+         nil}
     end
   end
 

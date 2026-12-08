@@ -310,7 +310,7 @@ public final class PluginHost {
             }
             if (running.remove(id) != null) {
                 try {
-                    channel.write(Channel.REPLY, id, reply);
+                    sendReply(id, reply);
                 } catch (IOException e) {
                     System.err.println("plugin host: could not write reply " + id + ": " + e);
                 }
@@ -318,6 +318,22 @@ public final class PluginHost {
         }, null);
         running.put(id, task);
         workers.execute(task);
+    }
+
+    /**
+     * Writes a reply; one over the frame limit is answered instead with a
+     * {@code too_large} error of its own call, so the proxy, which ends a
+     * host at a frame over its limit, fails that call alone.
+     */
+    private void sendReply(long id, byte[] reply) throws IOException {
+        try {
+            channel.write(Channel.REPLY, id, reply);
+        } catch (Channel.TooLarge e) {
+            System.err.println("plugin host: the answer to " + id + " is " + e.bytes
+                    + " bytes, over the frame limit of " + e.max + "; answered too_large");
+            channel.write(Channel.REPLY, id, error("too_large", "the answer is " + e.bytes
+                    + " bytes, over the frame limit of " + e.max + " bytes"));
+        }
     }
 
     /**
@@ -352,7 +368,7 @@ public final class PluginHost {
             reply = error("invalid_definition", message);
         }
         try {
-            channel.write(Channel.REPLY, id, reply);
+            sendReply(id, reply);
         } catch (IOException e) {
             System.err.println("plugin host: could not write the reply to define " + id + ": " + e);
         }
@@ -399,7 +415,7 @@ public final class PluginHost {
             reply = error("check_failed", message);
         }
         try {
-            channel.write(Channel.REPLY, id, reply);
+            sendReply(id, reply);
         } catch (IOException e) {
             System.err.println("plugin host: could not write the reply to check " + id + ": " + e);
         }
@@ -419,7 +435,7 @@ public final class PluginHost {
             reply = error("vocabulary_failed", message);
         }
         try {
-            channel.write(Channel.REPLY, id, reply);
+            sendReply(id, reply);
         } catch (IOException e) {
             System.err.println("plugin host: could not write the reply to vocabulary " + id + ": " + e);
         }
@@ -462,7 +478,7 @@ public final class PluginHost {
             reply = error("describe_failed", message);
         }
         try {
-            channel.write(Channel.REPLY, id, reply);
+            sendReply(id, reply);
         } catch (IOException e) {
             System.err.println("plugin host: could not write the reply to describe " + id + ": " + e);
         }
@@ -521,7 +537,7 @@ public final class PluginHost {
             reply = error("source_failed", message);
         }
         try {
-            channel.write(Channel.REPLY, id, reply);
+            sendReply(id, reply);
         } catch (IOException e) {
             System.err.println("plugin host: could not write the reply to source call " + id + ": " + e);
         }

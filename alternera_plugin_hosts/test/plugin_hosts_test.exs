@@ -27,6 +27,14 @@ defmodule Alternera.PluginHostsTest do
     def host_spec(entry), do: %{executable: "/bin/false", args: [], log_path: entry.log}
   end
 
+  defmodule Remote do
+    @moduledoc false
+    def boom(pid) do
+      send(pid, :ran)
+      raise "boom"
+    end
+  end
+
   setup do
     Application.put_env(:plugin_hosts_test_a, :hosts, [
       %{name: "erp", tenant: "t2", pool: %{min: 0}, log: "a.log"},
@@ -202,6 +210,62 @@ defmodule Alternera.PluginHostsTest do
     assert Process.whereis(PluginHosts.registry(KindA))
     assert Process.whereis(PluginHosts.registry(KindB))
     assert {:error, :not_found} = PluginHosts.catalogue(KindA, "erp", "t2")
+  end
+
+  test "a kind's decrypted host secrets are written by its Refresher alone" do
+    Application.put_env(:plugin_hosts_test_a, :hosts, [])
+    start_supervised!({PluginHosts.Supervisor, kind: KindA})
+    table = PluginHosts.Refresher.secrets_table(KindA)
+
+    assert :ets.info(table, :protection) == :protected
+    assert_raise ArgumentError, fn -> :ets.insert(table, {{"t2", "erp"}, %{}, 0}) end
+
+    :ok = PluginHosts.Refresher.cache(KindA, {"t2", "erp"}, %{"secret.K" => "v"}, 1)
+    assert wait_until(fn -> :ets.lookup(table, {"t2", "erp"}) != [] end)
+  end
+
+  test "secrets read before the tenant's variables changed are not kept" do
+    Application.put_env(:plugin_hosts_test_a, :hosts, [])
+    start_supervised!({PluginHosts.Supervisor, kind: KindA})
+    table = PluginHosts.Refresher.secrets_table(KindA)
+    refresher = PluginHosts.Refresher.name(KindA)
+
+    read_at = System.monotonic_time(:millisecond)
+    Process.sleep(2)
+    GenServer.cast(refresher, {:variables_changed, "t2"})
+    :ok = PluginHosts.Refresher.cache(KindA, {"t2", "erp"}, %{"secret.K" => "old"}, read_at)
+    :sys.get_state(refresher)
+    assert :ets.lookup(table, {"t2", "erp"}) == []
+
+    :ok =
+      PluginHosts.Refresher.cache(
+        KindA,
+        {"t2", "erp"},
+        %{"secret.K" => "new"},
+        System.monotonic_time(:millisecond) + 1
+      )
+
+    :sys.get_state(refresher)
+    assert [{_key, %{"secret.K" => "new"}, _at}] = :ets.lookup(table, {"t2", "erp"})
+  end
+
+  test "a forwarded call that failed on its node is not run on the next" do
+    nodes = [node(), node()]
+
+    assert {:error, :remote_failed} =
+             PluginHosts.Cluster.forward(nodes, "erp", {Remote, :boom}, [self()], 1_000)
+
+    assert_received :ran
+    refute_received :ran
+  end
+
+  test "a forwarded call goes past a node it cannot connect to" do
+    nodes = [:"nowhere@nowhere.invalid", node()]
+
+    assert {:error, :remote_failed} =
+             PluginHosts.Cluster.forward(nodes, "erp", {Remote, :boom}, [self()], 1_000)
+
+    assert_received :ran
   end
 
   # Both kinds' supervisors, their pools started once their slugs are

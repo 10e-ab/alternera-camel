@@ -37,6 +37,7 @@ defmodule Alternera.Plugins.Command do
     directional: true,
     stoppable: true,
     run_in_task: true,
+    settings: :cast,
     body_handles: true,
     name: "Command",
     description:
@@ -67,7 +68,10 @@ defmodule Alternera.Plugins.Command do
   def outputs, do: Step.outputs(@step)
 
   @impl true
-  def init(settings), do: Step.init(@step, settings)
+  def settings_opts(settings), do: Step.settings_opts(@step, settings)
+
+  @impl true
+  def settings_rules, do: Step.settings_rules(@step)
 
   @impl true
   def side_effect?, do: true

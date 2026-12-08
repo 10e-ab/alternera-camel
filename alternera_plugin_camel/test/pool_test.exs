@@ -182,6 +182,36 @@ defmodule Alternera.PluginHosts.PoolTest do
     assert {:ok, _} = Task.await(blocker)
   end
 
+  test "a pool whose every member is at its cap says so: busy, not no host",
+       %{tmp_dir: tmp_dir} do
+    pool = start_pool(tmp_dir, min: 1, max: 1, max_in_flight: 1)
+    all_ready(pool, 1)
+    [member] = Pool.members(pool)
+
+    blocker =
+      Task.async(fn -> Host.call(member, "debug.sleep", %{"ms" => 1_000}, deadline_ms: 5_000) end)
+
+    assert wait_until(fn -> Host.status(member).in_flight == 1 end)
+    assert {:error, :host_busy} = call("greet", %{"name" => "x"})
+    assert {:ok, _} = Task.await(blocker)
+  end
+
+  test "a stray message to the manager does not restart the pool", %{tmp_dir: tmp_dir} do
+    pool = start_pool(tmp_dir, min: 1, max: 1)
+    all_ready(pool, 1)
+    [member] = Pool.members(pool)
+
+    {_id, manager, _type, _modules} =
+      pool |> Supervisor.which_children() |> List.keyfind(:manager, 0)
+
+    send(manager, :stray)
+    send(manager, {:unexpected, make_ref()})
+    Process.sleep(100)
+
+    assert Process.alive?(manager)
+    assert Pool.members(pool) == [member]
+  end
+
   # A host whose process exits at once: every start fails.
   defp failing_spec(tmp_dir) do
     %{
@@ -484,14 +514,16 @@ defmodule Alternera.PluginHosts.PoolTest do
     end
   end
 
+  # The idle time is longer than a member's start on a slow runner (1.3 s
+  # seen), so the first is not idle before the other two are ready.
   test "members beyond min stop once idle, one at a time, and min stays",
        %{tmp_dir: tmp_dir} do
-    pool = start_pool(tmp_dir, min: 1, max: 3, idle_ms: 1_000)
+    pool = start_pool(tmp_dir, min: 1, max: 3, idle_ms: 2_500)
     all_ready(pool, 1)
     add_members(pool, 2)
     all_ready(pool, 3)
 
-    assert %{running: 3, min: 1, max: 3, idle_ms: 1_000, members: members} = Pool.summary(pool)
+    assert %{running: 3, min: 1, max: 3, idle_ms: 2_500, members: members} = Pool.summary(pool)
     assert Enum.map(members, & &1.slot) == [1, 2, 3]
     assert Enum.all?(members, &(is_integer(&1.idle_ms) and &1.idle_ms >= 0))
 
@@ -509,27 +541,27 @@ defmodule Alternera.PluginHosts.PoolTest do
     assert [%{status: :ready}] = all_ready(pool, 1)
 
     # It stays at min.
-    Process.sleep(1_500)
+    Process.sleep(3_000)
     assert %{running: 1} = Pool.summary(pool)
     assert {:ok, %{"body" => _pid}} = call("debug.pid", %{})
   end
 
   test "a member in use is not stopped; once the load ends the pool shrinks to min",
        %{tmp_dir: tmp_dir} do
-    pool = start_pool(tmp_dir, min: 1, max: 3, idle_ms: 1_000)
+    pool = start_pool(tmp_dir, min: 1, max: 3, idle_ms: 2_500)
     all_ready(pool, 1)
     add_members(pool, 2)
     all_ready(pool, 3)
 
     tasks = load(6, "debug.sleep", %{"ms" => 10})
-    Process.sleep(2_500)
+    Process.sleep(4_000)
     assert length(Pool.members(pool)) == 3
     results = stop_load(tasks)
 
     assert Enum.all?(results, &match?({:ok, _}, &1)),
            inspect(Enum.reject(results, &match?({:ok, _}, &1)))
 
-    assert wait_until(fn -> length(Pool.members(pool)) == 1 end, 10_000)
+    assert wait_until(fn -> length(Pool.members(pool)) == 1 end, 15_000)
     assert %{running: 1, members: [%{status: :ready}]} = Pool.summary(pool)
   end
 

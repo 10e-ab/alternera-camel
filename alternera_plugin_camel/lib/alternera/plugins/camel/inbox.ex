@@ -13,8 +13,10 @@ defmodule Alternera.Plugins.Camel.Inbox do
   Every `@beat_ms` the inbox extends what is still queued by that hold
   again, in one `extend` frame, which also tells the host the session is in
   use (an empty one included): without it an idle session closes after the
-  host's `SESSION_IDLE_MS`. A handle the extend answers `gone` lapsed and
-  leaves the queue. Once taken, a message's hold is the runner's.
+  host's `SESSION_IDLE_MS`. The extend runs in a process of its own, one
+  at a time, so a slow host holds up no take or push. A handle the extend
+  answers `gone` lapsed and leaves the queue. Once taken, a message's
+  hold is the runner's.
 
   The session is lost when the host says so (`"closed"`, or `host_down`
   when its process ended), when an extend answers `unknown_session`, or
@@ -117,6 +119,8 @@ defmodule Alternera.Plugins.Camel.Inbox do
            session: nil,
            queue: :queue.new(),
            waiter: nil,
+           # The extend under way, {tag, monitor}, if any.
+           extending: nil,
            lost: nil,
            last_use: now()
          })}
@@ -212,6 +216,19 @@ defmodule Alternera.Plugins.Camel.Inbox do
 
   def handle_info({:wait_over, _ref}, state), do: {:noreply, state}
 
+  # The beat's extend answered.
+  def handle_info({tag, {:extended, result}}, %{extending: {tag, mref}} = state) do
+    Process.demonitor(mref, [:flush])
+    state = %{state | extending: nil}
+
+    if state.lost, do: {:noreply, state}, else: {:noreply, extended(state, result)}
+  end
+
+  def handle_info({:DOWN, mref, :process, _pid, reason}, %{extending: {_tag, mref}} = state) do
+    Logger.error("Camel source #{state.source}: an extend crashed: #{inspect(reason, limit: 5)}")
+    {:noreply, %{state | extending: nil}}
+  end
+
   def handle_info({:DOWN, _mref, :process, host, reason}, %{host: host} = state) do
     Logger.warning(
       "Camel source #{state.source}: its host member is gone (#{inspect(reason, limit: 5)})"
@@ -250,8 +267,10 @@ defmodule Alternera.Plugins.Camel.Inbox do
 
   # The queued messages held again, and the session kept in use. Before
   # the open answered there is no session to hold them for: their push's
-  # hold covers them.
+  # hold covers them. An extend still under way is not doubled: the next
+  # beat sends one.
   defp beat(%{session: nil} = state), do: state
+  defp beat(%{extending: ref} = state) when ref != nil, do: state
 
   defp beat(state) do
     handles = for %{"handle" => handle} <- :queue.to_list(state.queue), do: handle
@@ -263,7 +282,21 @@ defmodule Alternera.Plugins.Camel.Inbox do
       "holds" => Enum.map(handles, &%{"handle" => &1, "hold_ms" => @hold_ms})
     }
 
-    case Host.source(state.host, request, deadline_ms: @call_ms, codec: state.codec) do
+    inbox = self()
+    tag = make_ref()
+    %{host: host, codec: codec} = state
+
+    {_pid, mref} =
+      spawn_monitor(fn ->
+        result = Host.source(host, request, deadline_ms: @call_ms, codec: codec)
+        send(inbox, {tag, {:extended, result}})
+      end)
+
+    %{state | extending: {tag, mref}}
+  end
+
+  defp extended(state, result) do
+    case result do
       {:ok, %{"results" => results}} when is_list(results) ->
         gone = for %{"handle" => handle, "error" => _} <- results, into: MapSet.new(), do: handle
 

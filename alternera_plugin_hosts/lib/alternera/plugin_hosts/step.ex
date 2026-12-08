@@ -138,14 +138,16 @@ defmodule Alternera.PluginHosts.Step do
   alias Alternera.Plugin.Provisional.Outbound
   alias Alternera.Plugin.Provisional.Reductions
   alias Alternera.Plugin.Provisional.SavedOutput
+  alias Alternera.Plugin.RowError
   alias Alternera.Plugin.Secret
+  alias Alternera.Plugin.SettingError
+  alias Alternera.Plugin.Settings
   alias Alternera.Plugin.Targets
   alias Alternera.PluginHosts
   alias Alternera.PluginHosts.Definition
   alias Alternera.PluginHosts.HttpCall
   alias Alternera.PluginHosts.Pool
 
-  @keys ~w(host inputs source content_type targets target direction)
   # A Try waits this long for the host (`try_call/5`).
   @try_deadline_ms 15_000
   @content_type ~r/\A[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+(\s*;[\x20-\x7e]*)?\z/
@@ -195,41 +197,81 @@ defmodule Alternera.PluginHosts.Step do
 
   def outputs(%__MODULE__{}), do: outputs()
 
-  @doc "Parses a step's settings (`c:Alternera.Plugin.init/1`)."
-  def init(%__MODULE__{} = step, settings) when is_map(settings) do
-    access = access(Map.get(settings, "direction"))
+  @doc """
+  The step's opts from its cast settings (`c:Alternera.Plugin.settings_opts/1`
+  of a `settings: :cast` plugin): the schema (`settings_schema/1`) has
+  checked every shape; this keeps what it cannot say, each error at its
+  field. A written document's entry is a route's direct name, narrower than
+  a host's operation; an input name is passed once and is none the host
+  reserves; an input goes as a field only without a source, which is then
+  the body.
+  """
+  def settings_opts(%__MODULE__{} = step, %Settings{values: values} = cast) do
+    source = cast.locations[["source"]]
+    # Each row with its index as stored: a lenient load may have left one
+    # out, and an error or a template names a row by where it is stored.
+    rows = Settings.rows(cast, ["inputs"])
 
-    with [] <- Map.keys(settings) -- ([step.op_key | @keys] ++ definition_keys(step)),
-         {:ok, host} <- host(settings),
-         {:ok, definition} <- definition(step, settings),
-         {:ok, operation} <- operation(step, settings, definition),
-         {:ok, source} <- source(settings, access),
-         {:ok, inputs} <- input_rows(step, Map.get(settings, "inputs"), access, source),
-         :ok <- reserved_inputs(step, inputs),
-         {:ok, content_type} <- content_type(settings, source),
-         {:ok, targets} <- targets(step, settings, access) do
+    errors =
+      entry_errors(step, values) ++
+        for {row, index} <- rows,
+            error <- input_errors(step, row, source, index),
+            do: error
+
+    with [] <- errors,
+         {:ok, inputs} <- input_rows(step, rows, source, cast.direction) do
       {:ok,
        %{
-         direction: direction(access),
-         host: host,
-         operation: operation,
-         definition: definition,
+         direction: if(cast.direction == :response, do: :response, else: :request),
+         host: values["host"],
+         operation: values[step.op_key],
+         definition: values["definition"],
          inputs: inputs,
          source: source,
-         content_type: content_type,
-         targets: targets
+         content_type: values["content_type"],
+         targets: cast.targets || []
        }}
     else
-      [_ | _] = unknown ->
-        {:error, ["#{step.name}: unknown setting(s): #{Enum.join(Enum.sort(unknown), ", ")}"]}
-
-      {:error, message} ->
-        {:error, ["#{step.name}: " <> message]}
+      [_ | _] = errors -> {:error, errors}
+      {:error, errors} -> {:error, errors}
     end
   end
 
-  def init(%__MODULE__{} = step, _settings),
-    do: {:error, ["#{step.name}: settings are an object"]}
+  defp entry_errors(%{op_key: key, op_noun: noun}, %{"definition" => text} = values)
+       when is_binary(text) do
+    if Regex.match?(@entry, values[key]),
+      do: [],
+      else: [
+        SettingError.new(
+          [key],
+          "#{key} must name a #{noun} of the routes written here: letters, digits, _ . and -"
+        )
+      ]
+  end
+
+  defp entry_errors(_step, _values), do: []
+
+  defp input_errors(step, row, source, index) do
+    name = row["name"]
+
+    [
+      if(reserved_input?(step, name),
+        do:
+          SettingError.new(
+            ["inputs", index, "name"],
+            "name #{name} is a name the #{step.name} host reserves"
+          )
+      ),
+      if(row["as"] == "field" and source != nil,
+        do:
+          SettingError.new(
+            ["inputs", index, "as"],
+            "as field needs a call without a source: the source is the body"
+          )
+      )
+    ]
+    |> Enum.reject(&is_nil/1)
+  end
 
   @doc """
   Whether `name` starts with one of the step's `reserved_inputs`, in any
@@ -243,199 +285,51 @@ defmodule Alternera.PluginHosts.Step do
     Enum.any?(prefixes, &String.starts_with?(lower, &1))
   end
 
-  defp reserved_inputs(step, inputs) do
-    inputs
-    |> Enum.with_index()
-    |> Enum.find_value(:ok, fn {%{name: name}, index} ->
-      if reserved_input?(step, name),
-        do: {:error, "input #{index}: #{name} is a name the #{step.name} host reserves"}
-    end)
-  end
-
   # The rows as `Plugin.Provisional.Inputs` parses them, each with its
   # place in the settings and whether its value is a template (`at`): a
   # stored boolean or number is taken as its text and holds no template.
   # Each says where it goes (`as`, `input_as/3`), which the SDK's parser
-  # does not know, so it is taken off the row first.
-  defp input_rows(step, stored, access, source) do
-    with {:ok, as} <- input_as(step, stored, source),
-         {:ok, rows} <- InputRows.parse(without_as(step, stored), access) do
-      stored = List.wrap(stored)
+  # does not know, so it is taken off the row first. What the parser still
+  # refuses after the schema (a name passed twice, a value that is not
+  # text, a boolean or a number) is keyed at its row.
+  defp input_rows(step, rows, source, direction) do
+    stored = Enum.map(rows, &elem(&1, 0))
 
-      {:ok,
-       rows
-       |> Enum.with_index()
-       |> Enum.map(fn {row, index} ->
-         template? = is_binary(get_in(Enum.at(stored, index), ["value"]))
+    case InputRows.parse(without_as(step, stored), direction) do
+      {:ok, parsed} ->
+        {:ok,
+         for {input, {row, index}} <- Enum.zip(parsed, rows) do
+           input
+           |> Map.put(:at, if(is_binary(row["value"]), do: ["inputs", index, "value"]))
+           |> Map.put(:as, input_as(step, row, source))
+         end}
 
-         row
-         |> Map.put(:at, if(template?, do: ["inputs", index, "value"]))
-         |> Map.put(:as, Enum.at(as, index))
-       end)}
+      {:error, message} ->
+        # The parser counts the rows it was given, the kept ones.
+        case RowError.parse(message, "input") do
+          {at, reason} ->
+            {:error, [SettingError.new(["inputs", elem(Enum.at(rows, at), 1)], reason)]}
+
+          nil ->
+            {:error, [SettingError.new(["inputs"], message)]}
+        end
     end
   end
 
-  # Where each row goes. A step without destinations has every input a
-  # field of the input object (an `as` is an unknown key to the SDK's
-  # parser); with them, a row says `field`, `header` or `property`, and
-  # without `as` it is a field, or a header when the call has a source: the
-  # source is then the body, so a field is refused.
-  defp input_as(%{input_destinations?: false}, stored, _source),
-    do: {:ok, List.duplicate(:field, length(List.wrap(stored)))}
+  # Where a row goes. A step without destinations has every input a field
+  # of the input object (its schema has no `as`); with them, a row says
+  # `field`, `header` or `property`, and without `as` it is a field, or a
+  # header when the call has a source: the source is then the body, so a
+  # field is refused (`input_errors/4`).
+  defp input_as(%{input_destinations?: false}, _row, _source), do: :field
+  defp input_as(_step, %{"as" => as}, _source), do: String.to_existing_atom(as)
+  defp input_as(_step, _row, nil), do: :field
+  defp input_as(_step, _row, _source), do: :header
 
-  defp input_as(_step, stored, source) when is_list(stored) do
-    stored
-    |> Enum.with_index(1)
-    |> Enum.reduce_while({:ok, []}, fn {row, index}, {:ok, acc} ->
-      case row_as(row, source) do
-        {:ok, as} -> {:cont, {:ok, [as | acc]}}
-        {:error, message} -> {:halt, {:error, "input #{index}: #{message}"}}
-      end
-    end)
-    |> case do
-      {:ok, as} -> {:ok, Enum.reverse(as)}
-      error -> error
-    end
-  end
-
-  defp input_as(_step, _stored, _source), do: {:ok, []}
-
-  defp row_as(%{"as" => "field"}, nil), do: {:ok, :field}
-
-  defp row_as(%{"as" => "field"}, _source),
-    do: {:error, "as field needs a call without a source: the source is the body"}
-
-  defp row_as(%{"as" => "header"}, _source), do: {:ok, :header}
-  defp row_as(%{"as" => "property"}, _source), do: {:ok, :property}
-
-  defp row_as(%{"as" => other}, _source),
-    do: {:error, "as is field, header or property, not #{inspect(other)}"}
-
-  defp row_as(_row, nil), do: {:ok, :field}
-  defp row_as(_row, _source), do: {:ok, :header}
-
-  defp without_as(%{input_destinations?: true}, stored) when is_list(stored),
-    do: Enum.map(stored, fn row -> if is_map(row), do: Map.delete(row, "as"), else: row end)
+  defp without_as(%{input_destinations?: true}, stored),
+    do: Enum.map(stored, &Map.delete(&1, "as"))
 
   defp without_as(_step, stored), do: stored
-
-  defp access("response"), do: :response
-  defp access("answer"), do: :answer
-  defp access(_request), do: :request
-
-  defp direction(:response), do: :response
-  defp direction(_request_or_answer), do: :request
-
-  defp host(settings) do
-    case Map.get(settings, "host") do
-      host when is_binary(host) ->
-        if PluginHosts.name?(host),
-          do: {:ok, host},
-          else:
-            {:error,
-             "host #{inspect(host)} is not a host name (lower-case letters, digits, . _ -)"}
-
-      nil ->
-        {:error, "host is required"}
-
-      other ->
-        {:error, "host must be text, not #{inspect(other)}"}
-    end
-  end
-
-  defp definition_keys(%{definitions?: true}), do: ["definition"]
-  defp definition_keys(_step), do: []
-
-  # The document the operation is in, when the step holds it: text, at most
-  # @max_definition_bytes.
-  defp definition(%{definitions?: true}, settings) do
-    case Map.get(settings, "definition") do
-      nil ->
-        {:ok, nil}
-
-      text when is_binary(text) ->
-        cond do
-          String.trim(text) == "" ->
-            {:error, "definition is empty: write the routes, or call one on the host"}
-
-          byte_size(text) > @max_definition_bytes ->
-            {:error,
-             "definition is #{byte_size(text)} bytes, past the #{@max_definition_bytes} a step holds"}
-
-          true ->
-            {:ok, text}
-        end
-
-      other ->
-        {:error, "definition must be text, not #{inspect(other)}"}
-    end
-  end
-
-  defp definition(_step, _settings), do: {:ok, nil}
-
-  # With a written document the operation is its entry: a route's name.
-  defp operation(%{op_key: key, op_noun: noun}, settings, definition) do
-    pattern = if definition, do: @entry, else: @operation
-
-    case Map.get(settings, key) do
-      op when is_binary(op) ->
-        if Regex.match?(pattern, op),
-          do: {:ok, op},
-          else: {:error, "#{key} #{inspect(op)} is not a #{noun} name"}
-
-      nil ->
-        {:error, "#{key} is required"}
-
-      other ->
-        {:error, "#{key} must be text, not #{inspect(other)}"}
-    end
-  end
-
-  defp source(settings, access) do
-    case Map.get(settings, "source") do
-      nil ->
-        {:ok, nil}
-
-      %{} = loc ->
-        with {:ok, location} <- Location.parse(loc),
-             :ok <- Location.allowed(location, access, :read) do
-          {:ok, location}
-        else
-          {:error, message} -> {:error, "source: #{message}"}
-        end
-
-      other ->
-        {:error, "source must be a location, not #{inspect(other)}"}
-    end
-  end
-
-  defp content_type(settings, source) do
-    case Map.get(settings, "content_type") do
-      nil ->
-        {:ok, nil}
-
-      "" ->
-        {:ok, nil}
-
-      type when is_binary(type) and is_nil(source) ->
-        {:error, "content_type #{inspect(type)} names the type of a source, and there is none"}
-
-      type when is_binary(type) ->
-        if Regex.match?(@content_type, type),
-          do: {:ok, type},
-          else: {:error, "content_type #{inspect(type)} is not a media type (type/subtype)"}
-
-      other ->
-        {:error, "content_type must be text, not #{inspect(other)}"}
-    end
-  end
-
-  defp targets(step, settings, access) do
-    case Targets.parse(Map.take(settings, ["targets", "target"]), outputs(step), access) do
-      {:ok, rows} -> {:ok, rows}
-      {:error, message} -> {:error, "targets: #{message}"}
-    end
-  end
 
   ## The step
 
@@ -572,9 +466,10 @@ defmodule Alternera.PluginHosts.Step do
   Calls the step's operation once with sample values, for the editor's
   Try: `samples` maps an input row's name to the text it sends, `body`
   the sample body when the step sends one. The step's settings must parse
-  (`init/2`); its templates are not resolved, its To rows not written, and
-  the call goes over the host's port whatever its protocol, so nothing is
-  recorded and a body travels as the input (JSON when it parses as JSON).
+  (the plugin's `init/1`, `settings_opts/2`); its templates are not
+  resolved, its To rows not written, and the call goes over the host's
+  port whatever its protocol, so nothing is recorded and a body travels
+  as the input (JSON when it parses as JSON).
 
   Returns `{:ok, %{body, headers, trace, trace_omitted, ms}}` or
   `{:error, %{type, message, …}}`, the host's error object (with `at`,
@@ -835,7 +730,7 @@ defmodule Alternera.PluginHosts.Step do
   def error_text(_reason), do: "the host's answer could not be read"
 
   defp try_init(step, settings) do
-    case init(step, settings) do
+    case step.plugin.init(settings) do
       {:ok, opts} ->
         {:ok, opts}
 
@@ -1586,14 +1481,29 @@ defmodule Alternera.PluginHosts.Step do
 
   defp as_field(_step), do: []
 
+  @doc """
+  What no one field says (`c:Alternera.Plugin.settings_rules/0`): a
+  content type is a source's.
+  """
+  def settings_rules(%__MODULE__{}), do: [{:requires, "content_type", "source"}]
+
   @doc "The step's settings (`c:Alternera.Plugin.settings_schema/0`)."
   def settings_schema(%__MODULE__{} = step) do
     [
+      # An Implementation's own steps run in its answer.
+      %{
+        key: "direction",
+        type: :direction,
+        required: true,
+        allows: [:request, :response, :answer],
+        description: "The step's direction, from its section."
+      },
       %{
         key: "host",
         type: :string,
         required: true,
         configurable: false,
+        pattern: PluginHosts.name_pattern(),
         description:
           "The plugin host to call, by the name the installation's configuration gives it (`config #{inspect(step.plugin.hosts_app())}, hosts: […]`)."
       },
@@ -1602,6 +1512,7 @@ defmodule Alternera.PluginHosts.Step do
         type: :string,
         required: true,
         configurable: false,
+        pattern: Regex.source(@operation),
         description: step.op_description
       }
     ] ++
@@ -1615,20 +1526,27 @@ defmodule Alternera.PluginHosts.Step do
           description:
             "The operation's input, one JSON object of these names: each an object with a `name` and either a `value` (a template of plain variables, resolved here) or `from` (a location of this exchange).",
           item_label: "input",
+          max_items: InputRows.max_inputs(),
           item: %{
+            rules: [{:one_of, ["value", "from"]}],
             fields:
               [
                 %{
                   key: "name",
                   type: :string,
                   required: true,
+                  trim: true,
+                  # `Plugin.Input.name?/1`'s.
+                  pattern: "\\A[A-Za-z_][A-Za-z0-9_]{0,63}\\z",
                   description:
                     "The input's name: a letter or _ first, then letters, digits and _."
                 },
                 # The input templates go to the host: plain variables only.
+                # A JSON boolean or number is its text (`InputRows.value_text/1`):
+                # `:json` passes it, the parser refuses anything else.
                 %{
                   key: "value",
-                  type: :string,
+                  type: :json,
                   required: false,
                   role: :template,
                   secrecy: :plain,
@@ -1660,6 +1578,7 @@ defmodule Alternera.PluginHosts.Step do
           key: "content_type",
           type: :string,
           required: false,
+          pattern: Regex.source(@content_type),
           description:
             "The source's media type, such as text/csv. Without one a whole body keeps its own Content-Type, text is text/plain and anything else application/json."
         },
@@ -1674,6 +1593,9 @@ defmodule Alternera.PluginHosts.Step do
         type: :string,
         required: false,
         configurable: false,
+        max_length: @max_definition_bytes,
+        # Not blank: the routes, or none to call one of the host's own.
+        pattern: "\\S",
         # The text goes to the host whole, with the values of the tenant
         # variables and secrets it reads (`Plugin.Secret.values/4`).
         reveal: true,
