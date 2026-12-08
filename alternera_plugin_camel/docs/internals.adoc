@@ -248,8 +248,11 @@ in `components` are created when the host starts, before any written bean
 is in the registry, so none autowires one. The host logs each bean it
 opens and closes, by name and key.
 
-Past `max_definitions` a define first removes the least recently used
-definitions with no call in flight. A call of a definition
+Past `max_definitions`, counting the defines under way, a define first
+removes the least recently used definitions with no call in flight, before
+its own routes start. A define of a document whose eviction is still
+removing it waits until its routes, beans and log scrub are gone, as a
+second define of a document waits for the first. A call of a definition
 (`CamelRuntime.call` with its hash, under the read lock) counts itself in
 flight on it until it answers. A reload removes every route, the written
 ones too, and every route configuration (a file's `routeConfiguration`,

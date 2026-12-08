@@ -32,6 +32,11 @@ defmodule Alternera.PluginHosts.HostTest do
 
   defp start_host(tmp_dir, opts \\ []) do
     {spec_opts, host_opts} = Keyword.split(opts, [:java, :jvm_args, :routes, :watch])
+    # The host's frame limit is the Host's, as `Camel.host_spec/1` passes it.
+    spec_opts =
+      if host_opts[:max_frame_bytes],
+        do: [{:max_frame, host_opts[:max_frame_bytes]} | spec_opts],
+        else: spec_opts
 
     spec =
       HostSpec.spec(
@@ -47,7 +52,7 @@ defmodule Alternera.PluginHosts.HostTest do
         )
       )
 
-    pid = start_supervised!({Host, [name: "test", spec: spec] ++ @fast ++ host_opts})
+    pid = start_supervised!({Host, [name: "test", spec: spec] ++ Keyword.merge(@fast, host_opts)})
     pid
   end
 
@@ -414,6 +419,48 @@ defmodule Alternera.PluginHosts.HostTest do
     assert Enum.all?(Task.await_many(tasks), &match?({:ok, _}, &1))
   end
 
+  test "calls over HTTP count toward the in-flight cap", %{tmp_dir: tmp_dir} do
+    host = start_host(tmp_dir, max_in_flight: 2)
+    ready(host)
+
+    assert {:ok, _} = Host.begin_http(host)
+    assert {:ok, _} = Host.begin_http(host)
+    assert {:error, :host_busy} = Host.begin_http(host)
+    assert {:error, :host_busy} = Host.call(host, "greet", %{"name" => "x"})
+    assert Host.status(host).in_flight == 2
+  end
+
+  test "an answer over the frame limit fails its own call, not the host", %{tmp_dir: tmp_dir} do
+    host = start_host(tmp_dir, max_frame_bytes: 64 * 1024)
+    %{os_pid: os_pid} = ready(host)
+
+    sleeper = Task.async(fn -> Host.call(host, "debug.sleep", %{"ms" => 1_000}) end)
+    assert wait_until(fn -> Host.status(host).in_flight == 1 end)
+
+    # The call fits; its answer, the input and the reply around it, does not.
+    big = String.duplicate("x", 64 * 1024 - 100)
+
+    assert {:error, {:op_failed, "too_large", _message, _details}} =
+             Host.call(host, "greet", %{"name" => big})
+
+    assert {:ok, _} = Task.await(sleeper)
+    assert %{status: :ready, os_pid: ^os_pid} = Host.status(host)
+  end
+
+  test "an entry's max_frame_bytes reaches the host as --max-frame" do
+    spec =
+      Alternera.Plugins.Camel.host_spec(%{
+        name: "x",
+        log_path: "x.log",
+        host_opts: [max_frame_bytes: 1_000]
+      })
+
+    assert ["--max-frame", "1000"] in Enum.chunk_every(spec.args, 2, 1)
+
+    spec = Alternera.Plugins.Camel.host_spec(%{name: "x", log_path: "x.log"})
+    refute "--max-frame" in spec.args
+  end
+
   test "a caller that dies has its call cancelled", %{tmp_dir: tmp_dir} do
     host = start_host(tmp_dir)
     ready(host)
@@ -454,6 +501,34 @@ defmodule Alternera.PluginHosts.HostTest do
     %{os_pid: fresh} = wait_for_new_pid(host, stuck)
     assert fresh != stuck
     assert wait_until(fn -> not alive?(stuck) end, 5_000)
+  end
+
+  test "a host that stops reading is killed even while calls fill its pipe", %{tmp_dir: tmp_dir} do
+    host = start_host(tmp_dir, max_in_flight: 64)
+    %{os_pid: stuck} = ready(host)
+    {_, 0} = System.cmd("kill", ["-STOP", "#{stuck}"])
+
+    # Far more than the pipe holds: writes to the port back up behind the
+    # stopped reader, and the Host must stay free to notice the missed pong.
+    big = String.duplicate("x", 512 * 1024)
+
+    for _ <- 1..16 do
+      spawn(fn -> Host.call(host, "greet", %{"name" => big}, deadline_ms: 60_000) end)
+    end
+
+    %{os_pid: fresh} = wait_for_new_pid(host, stuck)
+    assert fresh != stuck
+    assert wait_until(fn -> not alive?(stuck) end, 5_000)
+  end
+
+  test "a host stuck as its supervisor stops it is still killed", %{tmp_dir: tmp_dir} do
+    # The default grace: the supervisor must wait for TERM and KILL.
+    host = start_host(tmp_dir, stop_grace_ms: 5_000, ping_interval_ms: 60_000)
+    %{os_pid: os_pid} = ready(host)
+    {_, 0} = System.cmd("kill", ["-STOP", "#{os_pid}"])
+
+    stop_supervised!({Host, "test"})
+    assert wait_until(fn -> not alive?(os_pid) end, 3_000), "the stuck host was orphaned"
   end
 
   test "bytes that are not a frame end the host, not the proxy", %{tmp_dir: tmp_dir} do

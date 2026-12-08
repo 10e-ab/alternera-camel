@@ -13,12 +13,13 @@ defmodule Alternera.Plugins.CamelContractTest do
 
   plugin_contract(Camel,
     settings: [
-      %{"host" => "erp", "route" => "customer.lookup"},
+      %{"direction" => "request", "host" => "erp", "route" => "customer.lookup"},
       %{
+        "direction" => "request",
         "host" => "erp",
         "route" => "customer.lookup",
         "inputs" => [%{"name" => "id", "value" => "${path.id}"}],
-        "source" => %{"in" => "body"},
+        "source" => %{"in" => "request_body"},
         "targets" => [%{"output" => "body", "to" => %{"in" => "vars", "name" => "customer"}}]
       }
     ]

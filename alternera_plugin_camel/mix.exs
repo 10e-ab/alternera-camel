@@ -39,6 +39,8 @@ defmodule AlterneraPluginCamel.MixProject do
       sdk(:alternera_plugin_editor),
       # The plugin hosts' runtime and the step it runs.
       sibling(:alternera_plugin_hosts),
+      # The source's own JSON (`Camel.Source`), not only through the runtime.
+      {:jason, "~> 1.2"},
       {:ex_doc, "~> 0.34", only: :dev, runtime: false}
     ]
   end
@@ -80,7 +82,7 @@ defmodule AlterneraPluginCamel.MixProject do
   defp sdk(app) do
     case System.get_env("ALTERNERA_SDK_PATH") do
       unset when unset in [nil, ""] ->
-        {app, "~> 0.9.0"}
+        {app, "~> 0.10.0"}
 
       checkout ->
         # Absolute only: Mix evaluates a package's mix.exs from that package's

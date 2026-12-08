@@ -158,8 +158,22 @@ final class Sources {
         thread.setDaemon(true);
         return thread;
     });
+    // The settles the timer and the sweep start, each on a thread of its
+    // own: a broker call that blocks (a nack on a stalled channel) holds up
+    // that delivery alone, never the timer every source's sweep, pushes and
+    // delays run on.
+    private final java.util.concurrent.ExecutorService work = Executors.newThreadPerTaskExecutor(
+            Thread.ofVirtual().name("alternera-sources-settle-", 0).factory());
+
+    // The kind of a consumer's scheme: SourceKind.of, or a test's.
+    private final Function<String, SourceKind> kinds;
 
     Sources() {
+        this(SourceKind::of);
+    }
+
+    Sources(Function<String, SourceKind> kinds) {
+        this.kinds = kinds;
         timer.scheduleWithFixedDelay(this::sweep, SWEEP_MS, SWEEP_MS, TimeUnit.MILLISECONDS);
     }
 
@@ -297,7 +311,7 @@ final class Sources {
             Route route = context.getRoute(source.routeId);
             String uri = route.getEndpoint().getEndpointUri();
             String scheme = uri.substring(0, Math.max(uri.indexOf(':'), 0));
-            SourceKind kind = SourceKind.of(scheme);
+            SourceKind kind = kinds.apply(scheme);
             Function<String, Object> option = options(route.getEndpoint(), scheme, parameters(uri));
             String refusal = kind.refusal(option);
             if (refusal != null) throw new Refused("invalid_route", "source " + name + ": " + refusal);
@@ -360,18 +374,22 @@ final class Sources {
 
     // Removes the route and adds its definition again with `prefetch` for
     // the placeholder: Camel resolves a consumer URI's placeholders once,
-    // when it builds the route.
+    // when it builds the route. Added stopped whatever its autoStartup: the
+    // open starts it once the session is set, so nothing parks without one.
     private void readd(ModelCamelContext model, RouteDefinition definition, int prefetch) throws Refused {
         String id = definition.getRouteId();
+        String autoStartup = definition.getAutoStartup();
         resolving.set(prefetch);
         try {
             stopRoute(id);
             context.removeRoute(id);
+            definition.setAutoStartup("false");
             model.addRouteDefinition(definition);
         } catch (Exception e) {
             throw new Refused("start_failed", "could not build route " + id + " again with prefetch " + prefetch
                     + ": " + LogScrub.scrub(String.valueOf(CamelRuntime.rootCause(e).getMessage())));
         } finally {
+            definition.setAutoStartup(autoStartup);
             resolving.remove();
         }
     }
@@ -581,7 +599,11 @@ final class Sources {
 
     private Map<String, String> settle(Source source, Parked parked, Verdict verdict) {
         if (parked == null || !parked.alive()) {
-            if (parked != null) parked.giveBack();
+            if (parked != null) {
+                // Its channel closed since settle kept it for its delay.
+                forget(source, parked);
+                parked.giveBack();
+            }
             return gone();
         }
         try {
@@ -625,10 +647,21 @@ final class Sources {
 
     private void later(Source source, Parked parked, long ms, Runnable settle) {
         try {
-            timer.schedule(settle, Math.max(ms, 0), TimeUnit.MILLISECONDS);
+            timer.schedule(() -> offTimer(source, parked, settle), Math.max(ms, 0), TimeUnit.MILLISECONDS);
         } catch (RuntimeException e) {
             forget(source, parked);
             throw e;
+        }
+    }
+
+    // Runs a settle that reaches the broker off the timer's thread.
+    private void offTimer(Source source, Parked parked, Runnable settle) {
+        try {
+            work.execute(settle);
+        } catch (RuntimeException e) {
+            // The host is stopping: the broker takes it back as the channel closes.
+            forget(source, parked);
+            parked.giveBack();
         }
     }
 
@@ -761,6 +794,9 @@ final class Sources {
                 source.lock.lock();
                 try {
                     source.takeDead(dead);
+                    // One the broker took back waiting out its delay: its
+                    // settle could no longer reach the broker.
+                    source.retrying.removeIf(parked -> !parked.alive() && dead.add(parked));
                     source.held.values().removeIf(parked -> {
                         if (!parked.alive()) return dead.add(parked);
                         return now > parked.holdUntil && back.add(parked);
@@ -795,7 +831,7 @@ final class Sources {
                             + " delivery(ies) that waited past maxParkedMs " + maxParkedMs);
                 }
                 for (Parked parked : aged) parked.giveBack();
-                for (Parked parked : back) requeue(source, parked, "lapsed");
+                for (Parked parked : back) offTimer(source, parked, () -> requeue(source, parked, "lapsed"));
                 if (!back.isEmpty() || !dead.isEmpty()) pumpLater(source);
                 if (close != null) {
                     routes.lock();
@@ -964,6 +1000,7 @@ final class Sources {
 
     void stop() {
         timer.shutdownNow();
+        work.shutdownNow();
     }
 
     /** One source: its route and what it holds. */

@@ -38,11 +38,28 @@ defmodule Alternera.PluginHosts.Refresher do
 
   @doc """
   The ETS table of `kind`'s hosts' secrets that `PluginHosts.host_secrets/3`
-  keeps, by host key: this process owns it and clears a tenant's rows when
-  its variables change.
+  keeps, by host key: this process owns it, writes its rows (`cache/4`)
+  and clears a tenant's rows when its variables change. It is protected:
+  any process of the node may read it, as a step does, but only this one
+  writes it.
   """
   @spec secrets_table(module()) :: atom()
   def secrets_table(kind), do: Module.concat(kind, HostSecrets)
+
+  @doc """
+  Keeps `values`, the secrets of the host `key` read at `at` (monotonic
+  milliseconds, taken before the read), in `secrets_table/1`. Returns at
+  once; passed over when the refresher is not running, and dropped when
+  the tenant's variables changed at or after `at`: the values may be the
+  old ones.
+  """
+  @spec cache(module(), {String.t(), String.t()}, map(), integer()) :: :ok
+  def cache(kind, key, values, at) do
+    case GenServer.whereis(name(kind)) do
+      nil -> :ok
+      pid -> GenServer.cast(pid, {:cache, key, values, at})
+    end
+  end
 
   @doc "The refresher of `kind`'s hosts."
   @spec name(module()) :: atom()
@@ -160,14 +177,24 @@ defmodule Alternera.PluginHosts.Refresher do
 
   @impl true
   def init(kind) do
-    :ets.new(secrets_table(kind), [:named_table, :public, :set, read_concurrency: true])
-    {:ok, %{kind: kind, running: %{}, again: MapSet.new()}}
+    :ets.new(secrets_table(kind), [:named_table, :protected, :set, read_concurrency: true])
+    # changed: when each tenant's variables last changed (`cache/4`).
+    {:ok, %{kind: kind, running: %{}, again: MapSet.new(), changed: %{}}}
   end
 
   @impl true
+  def handle_cast({:cache, {tenant_id, _name} = key, values, at}, state) do
+    if at > Map.get(state.changed, tenant_id, at - 1),
+      do: :ets.insert(secrets_table(state.kind), {key, values, at})
+
+    {:noreply, state}
+  end
+
   def handle_cast({:variables_changed, tenant_id}, state) do
     # On every node, whether it runs the tenant's hosts or only calls them.
     :ets.match_delete(secrets_table(state.kind), {{tenant_id, :_}, :_, :_})
+    changed_at = System.monotonic_time(:millisecond)
+    state = %{state | changed: Map.put(state.changed, tenant_id, changed_at)}
 
     state =
       Enum.reduce(PluginHosts.variable_pools(state.kind, tenant_id), state, fn key, state ->

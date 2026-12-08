@@ -161,6 +161,8 @@ defmodule Alternera.PluginHosts.StepEditor do
 
   Assigns from the pipeline editor: `id`, `prefix`, `node_key`,
   `settings` (with the step's side in `direction`), `errors`,
+  `setting_errors` (each error at its key: the field shows it, the words
+  in `errors` its fallback),
   `read_only`, `tenant_id`, `json_paths`, `name_hints`, `steps_before`
   and `notify`. The
   settings go to the pipeline editor with
@@ -179,6 +181,7 @@ defmodule Alternera.PluginHosts.StepEditor do
 
   alias Alternera.Plugin.Editor.CappedText
   alias Alternera.Plugin.Editor.LocationPicker
+  alias Alternera.Plugin.Editor.RowErrors
   alias Alternera.Plugin.Editor.TargetList
   alias Alternera.Plugin.Editor.TemplateSuggestions
   alias Alternera.Plugin.Input
@@ -226,6 +229,7 @@ defmodule Alternera.PluginHosts.StepEditor do
       socket
       |> assign(assigns)
       |> assign_new(:errors, fn -> [] end)
+      |> assign_new(:setting_errors, fn -> [] end)
       |> assign_new(:read_only, fn -> false end)
       |> assign_new(:tenant_id, fn -> nil end)
       |> assign_new(:json_paths, fn -> %{} end)
@@ -1257,23 +1261,20 @@ defmodule Alternera.PluginHosts.StepEditor do
   defp side(%{"direction" => "answer"}), do: "answer"
   defp side(_settings), do: "request"
 
-  # The save error about `key` (`Step.init/2` says `<name>: <key>…`),
-  # without the step's name in front of it: the field says where it is.
-  defp field_error(errors, name, key) do
-    prefix = name <> ": "
+  # The save error at `key`, by its key in `setting_errors` (the plugin
+  # casts its settings: `Step.settings_opts/2`); from a host that passes
+  # only the words, the first that starts with the key.
+  defp field_error(assigns, key) do
+    case RowErrors.at(assigns.setting_errors, [key]) do
+      nil ->
+        Enum.find_value(assigns.errors || [], fn message ->
+          if String.starts_with?(message, key), do: RowErrors.capitalize(message)
+        end)
 
-    Enum.find_value(errors || [], fn message ->
-      with true <- String.starts_with?(message, prefix),
-           rest = String.replace_prefix(message, prefix, ""),
-           true <- String.starts_with?(rest, key) do
-        capitalize(rest)
-      else
-        _other -> nil
-      end
-    end)
+      error ->
+        RowErrors.field_text(error)
+    end
   end
-
-  defp capitalize(<<first::utf8, rest::binary>>), do: String.upcase(<<first::utf8>>) <> rest
 
   defp empty_targets_note("answer"),
     do:
@@ -1542,7 +1543,7 @@ defmodule Alternera.PluginHosts.StepEditor do
         takes_written?: takes_written?,
         route_source?: step.definitions? and (takes_written? or written?),
         definition: written? && definition_text(Map.get(settings, "definition")),
-        definition_error: written? && field_error(assigns.errors, step.name, "definition"),
+        definition_error: written? && field_error(assigns, "definition"),
         check_status: written? && check_status(assigns.check, assigns.checking?),
         findings: if(written?, do: findings(assigns.check), else: []),
         entry_routes: entry_routes(written? && assigns.check),
@@ -1559,8 +1560,8 @@ defmodule Alternera.PluginHosts.StepEditor do
         values: settings,
         send_body?: Map.has_key?(settings, "source"),
         content_type: text(settings, "content_type"),
-        source_error: field_error(assigns.errors, step.name, "source"),
-        content_type_error: field_error(assigns.errors, step.name, "content_type"),
+        source_error: field_error(assigns, "source"),
+        content_type_error: field_error(assigns, "content_type"),
         outputs: Step.outputs(step),
         location_hints:
           LocationPicker.hints(assigns.name_hints || %{}, assigns.json_paths || %{}),
@@ -1668,7 +1669,7 @@ defmodule Alternera.PluginHosts.StepEditor do
             for={"#{@prefix}-definition-source"}
             class="block text-xs font-medium text-gray-700 dark:text-gray-300"
           >
-            {capitalize(@editor.step.op_noun)}s written here
+            {RowErrors.capitalize(@editor.step.op_noun)}s written here
           </label>
           <%!-- The proxy's `<.yaml_text_editor>` (`YamlTextEditor`), which a
                package cannot call, written out with language `camel_yaml`
@@ -1690,7 +1691,7 @@ defmodule Alternera.PluginHosts.StepEditor do
           >
             <textarea
               id={"#{@prefix}-definition-source"}
-              aria-label={"#{capitalize(@editor.step.op_noun)}s written here"}
+              aria-label={"#{RowErrors.capitalize(@editor.step.op_noun)}s written here"}
               spellcheck="false"
               readonly={@read_only}
               class="alternera-input font-mono text-xs w-full min-h-[12rem]"
@@ -2214,6 +2215,7 @@ defmodule Alternera.PluginHosts.StepEditor do
           outputs={@outputs}
           side={@side}
           errors={@errors}
+          setting_errors={@setting_errors}
           hints={@location_hints}
           target={@myself}
           input_class={@input_class}

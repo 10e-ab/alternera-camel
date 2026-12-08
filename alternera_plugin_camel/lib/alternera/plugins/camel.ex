@@ -38,6 +38,7 @@ defmodule Alternera.Plugins.Camel do
     directional: true,
     stoppable: true,
     run_in_task: true,
+    settings: :cast,
     body_handles: true,
     name: "Camel",
     docs: "../../../docs/camel.md",
@@ -84,7 +85,10 @@ defmodule Alternera.Plugins.Camel do
   def outputs, do: Step.outputs(@step)
 
   @impl true
-  def init(settings), do: Step.init(@step, settings)
+  def settings_opts(settings), do: Step.settings_opts(@step, settings)
+
+  @impl true
+  def settings_rules, do: Step.settings_rules(@step)
 
   @impl true
   def side_effect?, do: true
@@ -187,6 +191,7 @@ defmodule Alternera.Plugins.Camel do
       :log_path
     ])
     |> put_written_routes(entry)
+    |> put_max_frame(entry)
     |> Map.put(:watch, Map.get(entry, :reload) == :watch)
     |> Map.put_new_lazy(:log_path, fn -> PluginHosts.default_log_path(__MODULE__, entry) end)
     |> Map.to_list()
@@ -197,6 +202,14 @@ defmodule Alternera.Plugins.Camel do
     do: Map.put(spec, :written_routes, rules)
 
   defp put_written_routes(spec, _entry), do: spec
+
+  # The Host's frame limit (an entry's `host_opts`) is the host's too.
+  defp put_max_frame(spec, entry) do
+    case entry |> Map.get(:host_opts, []) |> Keyword.get(:max_frame_bytes) do
+      nil -> spec
+      bytes -> Map.put(spec, :max_frame, bytes)
+    end
+  end
 
   # The entry's `classpath` is the JVM's whole classpath: one that leaves
   # out the runtime (written as extra jars, as it once was) starts a JVM

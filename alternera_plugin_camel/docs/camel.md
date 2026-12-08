@@ -3,7 +3,7 @@ title: Camel
 section: Pipeline plugins
 order: 30
 summary: Call a Camel route on a plugin host the proxy runs, one of the host's or one written in the step.
-verified: "0.1.0"
+verified: "0.9.0"
 ---
 
 A **Camel** step on the [**Pipelines**](app:/pipelines) page calls an
@@ -66,7 +66,8 @@ it suggests the document's routes.
 
 The host's rules decide what a document may use: which components (`sql`,
 `log`, …), which expression languages, which of the host's connections
-(as `#name` in an endpoint's options), which of the host's own routes it
+(as `#name` in an endpoint's options, written out: a reference encoded as
+`%23name` or wrapped in `RAW(#name)` is refused), which of the host's own routes it
 may call with `to: direct:<name>`, and which kinds of connection it may
 define itself.
 
@@ -85,11 +86,12 @@ paste the value into the SQL.
 
 The call fails, naming the part but not its value, when `company` names
 no connection of the group, or when any other `${…}` in a `toD`'s address
-gives a value with `?`, `&` or `#`, which would add a setting to the
-address. Steps that run code (a processor, a bean call, a script)
+gives a value with `?`, `&` or `#`, or one of them encoded (`%3F`,
+`%26`, `%23`), which would add a setting to the address, or with `{{` or
+`}}`, which Camel would fill in as a property. Steps that run code (a processor, a bean call, a script)
 are refused, and so is a simple expression that reads the host's
 properties or environment or calls a method. A routes document holds at
-most 64 KB.
+most 64 KB, or less if the host's rules say so.
 
 ### Variables and secrets
 
@@ -97,7 +99,8 @@ most 64 KB.
 secret, when the step runs; the host never reads its own properties for a
 written route. A secret's value is taken out of what comes back: the
 trace, an error message, the answer's headers and the host's log show the
-reference instead. The answer's body is left as the route made it.
+reference instead (a secret shorter than 4 characters is left as it is:
+it would mask too much). The answer's body is left as the route made it.
 
 ### Connections a document defines
 
@@ -204,7 +207,9 @@ moment it arrives, and opening the source fails, naming the setting.
 host at once, filled from the trigger: its **Messages at once** plus its
 **Messages per poll** (or **Messages at once** again when that is blank).
 The rest wait in the queue, where the queue's own depth shows them. A
-route that writes its own number keeps it.
+route that writes its own number keeps it. Either number above the
+source's `maxParked` (1 000 unless `alternera:source:<name>?maxParked=`
+says otherwise) fails the open with `invalid_route`.
 
 ### Other consumers
 
@@ -224,8 +229,10 @@ how its exchange ends, which is what every Camel consumer understands:
   transacted JMS session rolls back. An `onException` for that class can
   send a rejected message to a dead-letter endpoint instead. Only
   `reject` is the run's last word: a `given_back` message was never
-  answered (the trigger stopped, the host reloaded, its hold ran out, or
-  the source held its `maxParked` already), and `retry` asks for it
+  answered (the trigger stopped, the host reloaded, its hold ran out, it
+  waited past the source's `maxParkedMs` before a pull took it, it came
+  while no trigger had the source open, or the source held its
+  `maxParked` already), and `retry` asks for it
   again, so send those two back to the consumer rather than aside:
 
 ```yaml

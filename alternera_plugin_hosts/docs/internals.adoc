@@ -151,8 +151,10 @@ scrubs its replies and its log (the Camel host's `DiskVariables` and
 `Scrubber`), and the step (`PluginHosts.Step`), for a route of the host's
 files, reads the values of the entry's `secret.` names
 (`PluginHosts.host_secrets/3`, kept a minute per host in the kind's ETS
-table `<Kind>.HostSecrets` so a call does not read the database; a failed
-read logs a warning and scrubs with none) and scrubs the trace, the
+table `<Kind>.HostSecrets`, which only the kind's `Refresher` writes, so
+a call does not read the database; values read before the tenant's
+variables last changed are not kept; a failed read logs a warning and
+scrubs with none) and scrubs the trace, the
 headers and an error with them, as it does a written document's
 (`Plugin.Secret.scrub/2`). `shared_entry/2` carries the names, never the
 values, so `variable_readers/2` lists a host another node runs too; the
@@ -255,7 +257,8 @@ member is unavailable (it failed `max_failures` starts in a row; it stays
 and retries at its longest backoff until the idle sweep stops it), or
 `{:error, :timeout}` at the waiter's own deadline, logged; the start goes
 on. A call or checkout that did not get a member fails `:no_ready_host`,
-never sent, and an editor request `:not_ready` or `:host_unavailable`. A
+never sent, or `:host_busy` when the members it tried were at their
+`max_in_flight` (the pool is saturated, not without a host), and an editor request `:not_ready` or `:host_unavailable`. A
 call or checkout whose members all refused it because they were stopping
 (`:host_restarting` from a member that started to drain, for an idle
 retirement or a restart, after the caller found it; `:host_gone`) waits
@@ -282,9 +285,11 @@ so a host that crashes, hangs or sends bytes that are not a frame restarts
 nothing outside its Host. Its tunables are `Host`'s `@defaults`, which an
 entry's `host_opts` overrides (`PluginHosts.pool_child/3` appends them to
 the pool's options, and `Pool` hands them to every member):
-`max_in_flight` 64 calls in flight, past which a call fails `:host_busy`
-at once; `max_frame_bytes` 16 MiB, past which a request fails
-`:too_large` and an incoming frame ends the process;
+`max_in_flight` 64 calls in flight, over the channel and over HTTP
+together, past which a call fails `:host_busy` at once; `max_frame_bytes`
+16 MiB, past which a request fails `:too_large` and an incoming frame ends
+the process (a Camel host is handed it as `--max-frame` and answers a call
+whose answer is larger with a `too_large` error of that call);
 `boot_timeout_ms` 60000 for the hello's answer, after which the start
 counts as failed; a ping every `ping_interval_ms` 5000, a host that
 misses its pong by `ping_timeout_ms` 5000 killed as stuck; a restart
@@ -372,13 +377,14 @@ the start takes longer; the extra second is only the hop. The calls
 forwarded, `PluginHosts.call/5` (and Try), which take the tenant as
 `:tenant_id`, `check/6`, `vocabulary/4`, `describe/6` and `catalogue/3`,
 run their `_here` variant there, against that node's own pool of the
-key; a pool that has gone since answers as no host. A node that cannot
-be reached, or that fails the call, is logged and passed over for the
-next; one that does not answer in time ends it `:timeout`, since the
-call may have run. With no node that configures the host the caller gets
-`:no_ready_host` (a check or catalogue `:not_found`), and when every
-node tried failed it
-`:remote_failed`; a step fails `unavailable` with that reason.
+key; a pool that has gone since answers as no host. Only a call that was
+never sent goes on to the next node: one to a node this node could not
+connect to, which it tries before it sends the call. A node that fails the call, or
+whose connection is lost during it, ends it `:remote_failed`, and one
+that does not answer in time `:timeout`, since in both the call may have
+run and had its effects. With no node that configures the host, or none
+that could be reached, the caller gets `:no_ready_host` (a check or
+catalogue `:not_found`); a step fails `unavailable` with the reason.
 `reload/3` reloads the tenant's host on every node that runs its key,
 this one too (the others by `:erpc.multicall/5` of `reload_here/3`,
 waiting up to 120 000 ms, `PluginHosts`' `@reload_timeout_ms`), and
@@ -431,6 +437,16 @@ when it reads or writes that side's own body, and `writes/2` and
 The host, the operation and the inputs are `configurable: false`: they
 decide what the step calls and reads, so a Configuration step cannot fill
 them.
+
+Each plugin declares `settings: :cast`: the SDK checks the settings against
+the schema (`Plugin.Settings.cast/3`: unknown keys, types, the host's and
+the operation's patterns, a `definition` of at most 64 KiB that is not
+blank, the input rows with a `value` or a `from` and at most 32 of them,
+a `content_type` only with a `source`, the locations and the To rows) and
+answers each error keyed at its field, so the step editor shows it there.
+`Step.settings_opts/2` keeps what no schema says: a written document's
+entry is a route's direct name, an input name is passed once and none the
+host reserves, and a `field` row needs a step without a source.
 
 A run resolves each input by its place in the settings
 (`Plugin.Inputs.resolve/2`) or reads it (`Plugin.Inputs.read/2`); a stored
@@ -507,8 +523,8 @@ with sample values, for a step whose host is open to the tenant and whose
 operation the catalogue lists: a field per input row with a name
 (`<prefix>-try-<n>`), filled with the row's value when it holds no
 template, and a sample body when the step sends one. `Step.try_call/5`
-parses the settings as save does (`init/2`), refuses a host the tenant
-may not call, sends the samples where the rows say, and calls over the
+parses the settings as save does (the plugin's `init/1`, cast from the
+schema), refuses a host the tenant may not call, sends the samples where the rows say, and calls over the
 host's port whatever its protocol, so nothing is recorded and no To row is
 written; a body goes as the input, JSON when it parses as JSON. It waits
 15000 ms. The panel shows the answer's body, its headers and the trace, or

@@ -28,7 +28,10 @@ defmodule Alternera.PluginHosts.Host do
 
   While ready, the Host pings every `:ping_interval_ms`. A pong is answered
   by the host's reader, so a host that misses one by `:ping_timeout_ms` is
-  stuck, and is killed. Whenever the process ends (it exited, it was
+  stuck, and is killed. The Host never waits on a write: a frame for a
+  host whose pipe is full (one that stopped reading) is refused, a call
+  failing `:host_busy` and a ping tried again, so the ping timeout still
+  ends a hung host. Whenever the process ends (it exited, it was
   killed, it sent something that is not a frame), every call in flight
   fails with `:host_down` and the process is started again after a
   backoff that doubles from `:backoff_min_ms` to `:backoff_max_ms`. After
@@ -44,9 +47,10 @@ defmodule Alternera.PluginHosts.Host do
   `call/4` encodes in the caller's process, and the caller decodes the
   reply: this process only writes frames and routes replies by id, so it
   does no per-call work that grows with the payload. Calls run
-  concurrently up to `:max_in_flight`; past it a call fails with
-  `:host_busy` at once. Each call has a deadline: when it passes, the
-  caller gets `:timeout` and the host a `cancel`. A caller that dies
+  concurrently up to `:max_in_flight`, calls over HTTP (`begin_http/1`)
+  counted with them; past it a call fails with `:host_busy` at once.
+  Each call has a deadline: when it passes, the caller gets `:timeout`
+  and the host a `cancel`. A caller that dies
   (a step's task killed at its time left) is noticed by a monitor and its
   call is cancelled.
 
@@ -198,8 +202,17 @@ defmodule Alternera.PluginHosts.Host do
     end
   end
 
+  # The supervisor waits out terminate/2: the grace after closing the
+  # pipes, a second after TERM, and a margin, before it kills the Host and
+  # with it the only process that would KILL a stuck host.
   def child_spec(opts) do
-    %{id: {__MODULE__, Keyword.fetch!(opts, :name)}, start: {__MODULE__, :start_link, [opts]}}
+    grace = Keyword.get(opts, :stop_grace_ms, @defaults[:stop_grace_ms])
+
+    %{
+      id: {__MODULE__, Keyword.fetch!(opts, :name)},
+      start: {__MODULE__, :start_link, [opts]},
+      shutdown: grace + 2_000
+    }
   end
 
   @doc """
@@ -546,9 +559,14 @@ defmodule Alternera.PluginHosts.Host do
 
   def handle_call(:vocabulary_cached, _from, state), do: {:reply, {:miss, state.gen}, state}
 
+  # Counted with the calls over the channel against `max_in_flight`.
   def handle_call(:begin_http, {pid, _tag}, %{status: :ready} = state) do
-    mref = Process.monitor(pid)
-    {:reply, {:ok, mref}, settled(%{state | http_calls: MapSet.put(state.http_calls, mref)})}
+    if in_flight(state) >= state.max_in_flight do
+      {:reply, {:error, :host_busy}, state}
+    else
+      mref = Process.monitor(pid)
+      {:reply, {:ok, mref}, settled(%{state | http_calls: MapSet.put(state.http_calls, mref)})}
+    end
   end
 
   def handle_call(:begin_http, _from, state),
@@ -579,8 +597,15 @@ defmodule Alternera.PluginHosts.Host do
     Logger.info("Plugin host #{state.name}: reload requested")
 
     case send_frame(state, :reload, id, "") do
-      :ok -> {:noreply, state}
-      {:error, reason} -> {:noreply, host_died(state, {:write_failed, reason})}
+      :ok ->
+        {:noreply, state}
+
+      {:error, :busy} ->
+        Process.cancel_timer(timer)
+        {:reply, {:error, :host_busy}, %{state | reloads: Map.delete(state.reloads, id)}}
+
+      {:error, reason} ->
+        {:noreply, host_died(state, {:write_failed, reason})}
     end
   end
 
@@ -603,7 +628,7 @@ defmodule Alternera.PluginHosts.Host do
   # A call, define or check: a frame whose reply comes back by its id.
   defp send_request(type, payload, deadline, {pid, _tag} = from, %{status: :ready} = state) do
     cond do
-      map_size(state.pending) >= state.max_in_flight ->
+      in_flight(state) >= state.max_in_flight ->
         {:reply, {:error, :host_busy}, state}
 
       byte_size(payload) + Frame.header_size() > state.max_frame_bytes ->
@@ -611,20 +636,30 @@ defmodule Alternera.PluginHosts.Host do
 
       true ->
         id = state.next_id
-        mref = Process.monitor(pid)
-        timer = Process.send_after(self(), {:call_timeout, state.gen, id}, deadline)
-        pending = Map.put(state.pending, id, %{from: from, mref: mref, timer: timer})
 
-        state = %{
-          state
-          | pending: pending,
-            callers: Map.put(state.callers, mref, id),
-            next_id: id + 1
-        }
-
+        # Written first: a port whose pipe is full refuses the frame
+        # (`send_frame/4`), and the call fails unsent. Its reply cannot come
+        # before this clause returns.
         case send_frame(state, type, id, payload) do
-          :ok -> {:noreply, settled(state)}
-          {:error, reason} -> {:noreply, host_died(state, {:write_failed, reason})}
+          :ok ->
+            mref = Process.monitor(pid)
+            timer = Process.send_after(self(), {:call_timeout, state.gen, id}, deadline)
+            pending = Map.put(state.pending, id, %{from: from, mref: mref, timer: timer})
+
+            state = %{
+              state
+              | pending: pending,
+                callers: Map.put(state.callers, mref, id),
+                next_id: id + 1
+            }
+
+            {:noreply, settled(state)}
+
+          {:error, :busy} ->
+            {:reply, {:error, :host_busy}, %{state | next_id: id + 1}}
+
+          {:error, reason} ->
+            {:noreply, host_died(%{state | next_id: id + 1}, {:write_failed, reason})}
         end
     end
   end
@@ -754,11 +789,16 @@ defmodule Alternera.PluginHosts.Host do
     timer = Process.send_after(self(), {:ping_timeout, gen, id}, state.ping_timeout_ms)
     state = %{state | ping: {id, timer}, next_id: id + 1}
 
-    case send_frame(state, :ping, id, "") do
-      :ok -> {:noreply, state}
-      {:error, reason} -> {:noreply, host_died(state, {:write_failed, reason})}
-    end
+    {:noreply, send_ping(state, id)}
   end
+
+  # The ping again, written once the pipe has room: until it is, the ping
+  # timeout set as it was first sent runs on.
+  def handle_info(
+        {:ping_retry, gen, id},
+        %{gen: gen, status: :ready, ping: {id, _timer}} = state
+      ),
+      do: {:noreply, send_ping(state, id)}
 
   def handle_info({:ping_timeout, gen, id}, %{gen: gen, ping: {id, _timer}} = state) do
     Logger.error("Plugin host #{state.name}: no pong in #{state.ping_timeout_ms} ms")
@@ -777,7 +817,7 @@ defmodule Alternera.PluginHosts.Host do
       do: {:noreply, state}
 
   def handle_info({tag, _gen, _id}, state)
-      when tag in [:call_timeout, :ping_timeout, :reload_timeout],
+      when tag in [:call_timeout, :ping_timeout, :ping_retry, :reload_timeout],
       do: {:noreply, state}
 
   @impl true
@@ -1006,9 +1046,13 @@ defmodule Alternera.PluginHosts.Host do
     error -> {:error, Exception.message(error)}
   end
 
+  # Never suspends the Host: a port whose pipe is full (a host that stopped
+  # reading) refuses the frame with `{:error, :busy}`, and the Host stays
+  # free to time out its calls and pings and to kill the host.
   defp send_frame(%{port: port}, type, id, payload) do
-    Port.command(port, Frame.encode(type, id, payload))
-    :ok
+    if Port.command(port, Frame.encode(type, id, payload), [:nosuspend]),
+      do: :ok,
+      else: {:error, :busy}
   rescue
     error in ArgumentError -> {:error, Exception.message(error)}
   end
@@ -1169,8 +1213,31 @@ defmodule Alternera.PluginHosts.Host do
 
   defp cancel(state, id) do
     case send_frame(state, :cancel, id, "") do
-      :ok -> state
-      {:error, reason} -> host_died(state, {:write_failed, reason})
+      :ok ->
+        state
+
+      # Its caller is answered already; the host's late reply finds no call.
+      {:error, :busy} ->
+        state
+
+      {:error, reason} ->
+        host_died(state, {:write_failed, reason})
+    end
+  end
+
+  # A host whose pipe stays full does not read its channel: the ping is
+  # tried again until the ping timeout ends it.
+  defp send_ping(state, id) do
+    case send_frame(state, :ping, id, "") do
+      :ok ->
+        state
+
+      {:error, :busy} ->
+        Process.send_after(self(), {:ping_retry, state.gen, id}, 100)
+        state
+
+      {:error, reason} ->
+        host_died(state, {:write_failed, reason})
     end
   end
 

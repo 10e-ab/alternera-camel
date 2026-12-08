@@ -182,6 +182,36 @@ defmodule Alternera.PluginHosts.PoolTest do
     assert {:ok, _} = Task.await(blocker)
   end
 
+  test "a pool whose every member is at its cap says so: busy, not no host",
+       %{tmp_dir: tmp_dir} do
+    pool = start_pool(tmp_dir, min: 1, max: 1, max_in_flight: 1)
+    all_ready(pool, 1)
+    [member] = Pool.members(pool)
+
+    blocker =
+      Task.async(fn -> Host.call(member, "debug.sleep", %{"ms" => 1_000}, deadline_ms: 5_000) end)
+
+    assert wait_until(fn -> Host.status(member).in_flight == 1 end)
+    assert {:error, :host_busy} = call("greet", %{"name" => "x"})
+    assert {:ok, _} = Task.await(blocker)
+  end
+
+  test "a stray message to the manager does not restart the pool", %{tmp_dir: tmp_dir} do
+    pool = start_pool(tmp_dir, min: 1, max: 1)
+    all_ready(pool, 1)
+    [member] = Pool.members(pool)
+
+    {_id, manager, _type, _modules} =
+      pool |> Supervisor.which_children() |> List.keyfind(:manager, 0)
+
+    send(manager, :stray)
+    send(manager, {:unexpected, make_ref()})
+    Process.sleep(100)
+
+    assert Process.alive?(manager)
+    assert Pool.members(pool) == [member]
+  end
+
   # A host whose process exits at once: every start fails.
   defp failing_spec(tmp_dir) do
     %{

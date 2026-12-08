@@ -219,14 +219,14 @@ final class WrittenGuard {
                     jdbcUrls, maxPoolSize, beanIdleSeconds);
         }
 
-        // A jdbc_urls pattern: * is any run of characters but ; and
-        // whitespace, the rest literal. A driver reads ;name=value after the
-        // address as connection properties (serverName among them), so a *
-        // never stretches over one: each property a step may set is written
-        // in the pattern.
+        // A jdbc_urls pattern: * is any run of characters but ;, ?, & and
+        // whitespace, the rest literal. A driver reads ;name=value, or
+        // ?name=value&name=value, after the address as connection properties
+        // (serverName, socketFactory among them), so a * never stretches over
+        // one: each property a step may set is written in the pattern.
         private static Pattern glob(String pattern) {
             return Pattern.compile(java.util.Arrays.stream(pattern.split("\\*", -1))
-                    .map(Pattern::quote).collect(java.util.stream.Collectors.joining("[^;\\s]*")));
+                    .map(Pattern::quote).collect(java.util.stream.Collectors.joining("[^;?&\\s]*")));
         }
 
         private static Set<String> names(Map<String, Object> map, String key, Set<String> fallback) {
@@ -664,7 +664,7 @@ final class WrittenGuard {
         if (language.equals("simple")) simple(where, expression.getExpression());
     }
 
-    private static void endpoint(String where, String uri, boolean dynamic, List<String> names, Rules rules)
+    static void endpoint(String where, String uri, boolean dynamic, List<String> names, Rules rules)
             throws Refused {
         if (uri == null) throw new Refused(where + ": no uri");
         Matcher scheme = SCHEME.matcher(uri);
@@ -693,6 +693,7 @@ final class WrittenGuard {
                         + "as a parameter, :#name (a field of the body or a header), or use a to");
             }
         }
+        decodedBeans(where, uri);
         Matcher bean = BEAN_OPTION.matcher(uri);
         while (bean.find()) {
             // As written, untrimmed: the name must be what WrittenRoutes
@@ -723,6 +724,48 @@ final class WrittenGuard {
             }
         }
         simple(where, uri);
+    }
+
+    /**
+     * Refuses a bean reference only Camel's reading of {@code uri} shows.
+     * Camel decodes each option's value and unwraps {@code RAW(…)} before
+     * it takes one that starts with {@code #} as a bean's name, so {@code
+     * %23name} or {@code RAW(#name)} names a bean as {@code #name} does. The
+     * checks above read the text as written, and WrittenRoutes rewrites a
+     * document's own bean names in that form only: every reference Camel
+     * would see must be written out, {@code =#name}, character for character.
+     */
+    private static void decodedBeans(String where, String uri) throws Refused {
+        int question = uri.indexOf('?');
+        if (question < 0) return;
+        java.util.Set<String> written = new java.util.HashSet<>();
+        Matcher bean = BEAN_OPTION.matcher(uri);
+        while (bean.find()) written.add(bean.group(1).strip());
+        Map<String, Object> options;
+        try {
+            options = org.apache.camel.util.URISupport.parseQuery(uri.substring(question + 1), true, true);
+            org.apache.camel.util.URISupport.resolveRawParameterValues(options);
+        } catch (Exception e) {
+            throw new Refused(where + ": the uri's options are not ones Camel can read");
+        }
+        for (Map.Entry<String, Object> option : options.entrySet()) {
+            List<?> values = option.getValue() instanceof List<?> list ? list : List.of(option.getValue());
+            for (Object value : values) {
+                // As read, and decoded as Camel decodes a value outside RAW().
+                String text = String.valueOf(value).strip();
+                String decoded;
+                try {
+                    decoded = java.net.URLDecoder.decode(text, java.nio.charset.StandardCharsets.UTF_8).strip();
+                } catch (IllegalArgumentException e) {
+                    decoded = text;
+                }
+                if ((text.startsWith("#") && !written.contains(text.substring(1)))
+                        || (decoded.startsWith("#") && !written.contains(decoded.substring(1)))) {
+                    throw new Refused(where + ": the option " + option.getKey() + " names a bean as Camel "
+                            + "decodes it; write a bean as #name, not encoded or inside RAW()");
+                }
+            }
+        }
     }
 
     /**

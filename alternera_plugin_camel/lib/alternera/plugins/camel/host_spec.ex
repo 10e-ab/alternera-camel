@@ -32,7 +32,11 @@ defmodule Alternera.Plugins.Camel.HostSpec do
   and `calls`, lists of names, and `max_definitions` and `max_bytes`,
   integers; for the beans a document defines, `bean_types`, class names,
   `jdbc_urls`, patterns with `*`, and `max_pool_size` and
-  `bean_idle_seconds`, integers), passed as `--written-routes <json>`. `native: true` runs the GraalVM
+  `bean_idle_seconds`, integers), passed as `--written-routes <json>`,
+  and `:max_frame`, the largest frame in bytes the Host reads (its
+  `max_frame_bytes`), passed as `--max-frame`, so the host answers a call
+  whose answer is larger `too_large` instead of sending a frame the Host
+  would end it for. `native: true` runs the GraalVM
   native image `target/plugin-host` instead of a JVM (`:java`,
   `:jvm_args` and `:classpath` then do not apply: the image holds what
   its build had).
@@ -50,6 +54,7 @@ defmodule Alternera.Plugins.Camel.HostSpec do
         if(opts[:properties], do: ["--properties", opts[:properties]], else: []) ++
         if(opts[:debug_ops], do: ["--debug-ops"], else: []) ++
         if(opts[:watch], do: ["--watch"], else: []) ++
+        if(opts[:max_frame], do: ["--max-frame", Integer.to_string(opts[:max_frame])], else: []) ++
         written_routes(opts[:written_routes])
 
     {executable, args} =

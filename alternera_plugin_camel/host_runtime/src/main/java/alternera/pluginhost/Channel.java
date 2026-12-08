@@ -77,6 +77,22 @@ final class Channel {
 
     record Frame(byte type, long id, byte[] payload) {}
 
+    /**
+     * A frame over the limit the proxy reads ({@code --max-frame}), refused
+     * before a byte of it is written: the proxy would end this process at
+     * its header, and every call in flight with it.
+     */
+    static final class TooLarge extends IOException {
+        final int bytes;
+        final int max;
+
+        TooLarge(int bytes, int max) {
+            super("a frame of " + bytes + " bytes is over the limit of " + max);
+            this.bytes = bytes;
+            this.max = max;
+        }
+    }
+
     private final DataInputStream in;
     private final DataOutputStream out;
     private final int maxFrame;
@@ -106,6 +122,7 @@ final class Channel {
     }
 
     synchronized void write(byte type, long id, byte[] payload) throws IOException {
+        if ((long) HEADER + payload.length > maxFrame) throw new TooLarge(HEADER + payload.length, maxFrame);
         out.writeInt(HEADER + payload.length);
         out.writeByte(type);
         out.writeLong(id);

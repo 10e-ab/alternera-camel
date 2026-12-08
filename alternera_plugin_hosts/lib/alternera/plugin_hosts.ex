@@ -281,6 +281,9 @@ defmodule Alternera.PluginHosts do
   def here?(kind, name, tenant_id),
     do: Registry.lookup(registry(kind), {:pool_sup, key(tenant_id, name)}) != []
 
+  @doc "The pattern of a host's name, as a schema's `pattern` takes it (`name?/1`)."
+  def name_pattern, do: Regex.source(@name)
+
   @doc "Whether `name` can be a host's name (what a step's `host` setting holds)."
   def name?(name), do: is_binary(name) and Regex.match?(@name, name)
 
@@ -417,12 +420,11 @@ defmodule Alternera.PluginHosts do
 
       _stale_or_none ->
         values = read_host_secrets(kind, name, tenant_id)
-        :ets.insert(table, {key, values, now})
+        Refresher.cache(kind, key, values, now)
         values
     end
   rescue
-    # The table went with a Refresher that restarted between the lookup
-    # and the insert.
+    # The table went with a Refresher that restarted after the whereis.
     ArgumentError -> read_host_secrets(kind, name, tenant_id)
   end
 
@@ -964,7 +966,7 @@ defmodule Alternera.PluginHosts do
   Calls `op` on the host `name` of `kind` that belongs to `:tenant_id` (an
   option), with `Pool.call/4`: on this node's pool when it runs it, else
   on another node's that does. `{:error, :no_ready_host}` when no node
-  runs it; `{:error, :remote_failed}` when the nodes tried failed the call.
+  runs it; `{:error, :remote_failed}` when the node that took the call failed it.
   """
   def call(kind, name, op, input, opts \\ []) do
     tenant_id = Keyword.get(opts, :tenant_id)

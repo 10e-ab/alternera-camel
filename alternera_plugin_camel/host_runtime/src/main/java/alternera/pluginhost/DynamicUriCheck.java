@@ -21,6 +21,7 @@ import org.apache.camel.model.ToDynamicDefinition;
  *       letters, digits and {@code _}, and {@code prefix} and the value name a
  *       bean of the host's that the rules list (a pattern {@code prefix*}).
  *   <li>Any other part: the value holds no {@code ?}, {@code &} or {@code #},
+ *       nor one of them encoded ({@code %23}: Camel decodes a value),
  *       so it cannot add an option to the URI or name a bean of its own,
  *       and no double braces, so it cannot name a property or a secret for
  *       Camel to fill in as a placeholder.
@@ -32,6 +33,8 @@ import org.apache.camel.model.ToDynamicDefinition;
 final class DynamicUriCheck implements Processor {
     private static final Pattern PICKED = Pattern.compile(
             "=\\s*#(?:bean:)?" + WrittenGuard.DYNAMIC_BEAN.pattern());
+    // Camel decodes an option's value before it reads a #reference in it.
+    private static final Pattern ENCODED_SEPARATOR = Pattern.compile("%(?:23|26|3[Ff])");
     private static final Pattern VALUE_NAME = Pattern.compile("[A-Za-z0-9_]+");
 
     private record Part(String text, Expression expression, String beanPrefix) {}
@@ -104,9 +107,10 @@ final class DynamicUriCheck implements Processor {
                     throw new IllegalArgumentException("#" + part.beanPrefix() + part.text()
                             + " named no bean a written route may use (allowed: " + rules.shown() + ")");
                 }
-            } else if (value.indexOf('?') >= 0 || value.indexOf('&') >= 0 || value.indexOf('#') >= 0) {
-                throw new IllegalArgumentException(part.text() + " gave a value with ?, & or #, which the toD "
-                        + "would read as options of its endpoint");
+            } else if (value.indexOf('?') >= 0 || value.indexOf('&') >= 0 || value.indexOf('#') >= 0
+                    || ENCODED_SEPARATOR.matcher(value).find()) {
+                throw new IllegalArgumentException(part.text() + " gave a value with ?, & or #, or one of them"
+                        + " encoded, which the toD would read as options of its endpoint");
             } else if (value.contains("{{") || value.contains("}}")) {
                 // Camel fills in {{…}} when it resolves the URI the toD built:
                 // a value from the request must not name a property or secret.

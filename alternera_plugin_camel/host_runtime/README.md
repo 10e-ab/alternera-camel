@@ -57,6 +57,11 @@ JSON payload.
 | catalogue | 8 | host to proxy, of the reload's id (0 after a watched change): `{"ops":[…]}` or `{"error":{"type","message"}}` |
 | define | 9 | proxy to host: `{"definition","tenant","text","values"}`, a written document; answered with a reply |
 | check | 10 | proxy to host: `{"tenant","text","values","entry"}`, check a written document without defining it; answered with a reply of `{"routes","inputs","diagnostics"}` |
+| vocabulary | 11 | proxy to host, none: what the editor completes in a written document; answered with a reply |
+| describe | 12 | proxy to host: `{"bean"}` with a `"table"` or `"procedure"` of `{"schema","name"}`, a listed disk data source's tables, columns or procedures; answered with a reply |
+| variables | 13 | proxy to host, before the hello and only when the entry lists tenant variables: `{"values":{…}}`; not answered |
+| source | 14 | proxy to host: `{"source","verb",…}`, a pushing source's `open`, `settle`, `extend` or `close`; answered with a reply of what the same call answers over HTTP |
+| messages | 15 | host to proxy, id 0, not answered: `{"sink","messages":[…]}`, or `{"sink","closed":why}` when the session ended |
 
 Rules every host follows:
 
@@ -65,6 +70,10 @@ Rules every host follows:
   sends both to the host's log file.
 - Answer a ping from the reader, at once.
 - Answer calls in any order; drop the answer of a cancelled call.
+- Never write a frame over `--max-frame` bytes (length, type and id
+  included): the proxy ends a host at such a frame's header, with every
+  call in flight. This host answers a call whose answer is larger with a
+  `too_large` error of that call.
 - A host that does not reload in place ignores a `reload` frame; the proxy
   only sends one to a kind that does (Camel).
 
@@ -156,10 +165,14 @@ certificate and its key are PEM in `ALTERNERA_HOST_CERT` and
 
 A route that ends at `alternera:source:<name>` feeds a source trigger's
 source (`Sources`, `SourceComponent`): its producer parks each exchange,
-uncompleted and unsettled at the broker, and the proxy pulls them over the
-HTTP channel with `POST /sources/<name>/open|receive|settle|extend|close`,
-JSON both ways (`HttpChannel`). The hello and a reload's catalogue name the
-sources (`"sources"`). A source needs an HTTP protocol.
+uncompleted and unsettled at the broker, and the proxy takes them in one of
+two ways, which the open chooses. It pulls them over the HTTP channel with
+`POST /sources/<name>/open|receive|settle|extend|close`, JSON both ways
+(`HttpChannel`), which needs an HTTP protocol; or the open names a `sink`
+and the host pushes each delivery as it comes in a `messages` frame, while
+fewer than the open's `prefetch` are held, the open, settles, extends and
+close going as `source` frames, on any protocol. The hello and a reload's
+catalogue name the sources (`"sources"`).
 
 ```yaml
 - route:

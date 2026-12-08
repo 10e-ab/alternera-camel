@@ -339,6 +339,13 @@ defmodule Alternera.PluginHosts.Pool.Manager do
     {:noreply, state |> grow() |> shrink()}
   end
 
+  # Anything else (a late reply, a stray send) is no reason to restart the
+  # pool and every member with it.
+  defp info(other, state) do
+    Logger.debug("Plugin host pool #{state.label}: ignored #{inspect(other)}")
+    {:noreply, state}
+  end
+
   defp member_event(state, slot, {:ready, catalogue}) do
     state = %{
       state

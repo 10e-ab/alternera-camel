@@ -202,36 +202,56 @@ defmodule Alternera.PluginHosts.Cluster do
   `fun` is `{module, fun}`, on one of `nodes` (see `nodes/3`; `label`
   names the host in the log), within
   `timeout_ms` plus a hop. `{:ok, result}`; `{:error, :no_ready_host}` when
-  there is no node; `{:error, :timeout}` when the node did not answer in
-  time; `{:error, :remote_failed}` when every node failed it (each logged).
+  there is no node, or none could be reached; `{:error, :timeout}` when the
+  node did not answer in time; `{:error, :remote_failed}` when the call
+  failed on its node (logged).
+
+  Only a call that was never sent goes on to the next node: one to a
+  node this node could not connect to. A call that reached its node, and
+  failed there or lost its connection on the way, may have run and had its
+  effects, so it is not run again.
   """
   @spec forward([node()], String.t(), atom() | {module(), atom()}, list(), non_neg_integer()) ::
           {:ok, term()} | {:error, :no_ready_host | :timeout | :remote_failed}
   def forward(nodes, label, fun, args, timeout_ms) do
     {module, fun} = if is_tuple(fun), do: fun, else: {Alternera.PluginHosts, fun}
-    try_nodes(nodes, label, {module, fun, args}, timeout_ms + @hop_ms, :no_ready_host)
+    try_nodes(nodes, label, {module, fun, args}, timeout_ms + @hop_ms)
   end
 
-  defp try_nodes([], _name, _mfa, _timeout, last), do: {:error, last}
+  defp try_nodes([], _name, _mfa, _timeout), do: {:error, :no_ready_host}
 
-  defp try_nodes([node | rest], name, {module, fun, args} = mfa, timeout, _last) do
-    {:ok, :erpc.call(node, module, fun, args, timeout)}
-  catch
-    :error, {:erpc, :noconnection} ->
+  defp try_nodes([node | rest], name, {module, fun, args} = mfa, timeout) do
+    # Connected first, on its own: a node that cannot be connected to never
+    # got the call. Once connected, a lost connection may come after the
+    # call was sent.
+    if node == node() or Node.connect(node) == true do
+      try do
+        {:ok, :erpc.call(node, module, fun, args, timeout)}
+      catch
+        :error, {:erpc, :noconnection} ->
+          Logger.error(
+            "Plugin host #{name}: node #{node} went away during #{fun}; it may have run there, " <>
+              "so it is not tried on another"
+          )
+
+          {:error, :remote_failed}
+
+        :error, {:erpc, :timeout} ->
+          Logger.warning("Plugin host #{name}: node #{node} did not answer #{fun} in time")
+          {:error, :timeout}
+
+        class, reason ->
+          Logger.error(
+            "Plugin host #{name}: #{inspect(module)}.#{fun} forwarded to #{node} failed: " <>
+              Exception.format(class, reason)
+          )
+
+          {:error, :remote_failed}
+      end
+    else
       Logger.warning("Plugin host #{name}: node #{node} is not reachable; trying another")
-      try_nodes(rest, name, mfa, timeout, :no_ready_host)
-
-    :error, {:erpc, :timeout} ->
-      Logger.warning("Plugin host #{name}: node #{node} did not answer #{fun} in time")
-      {:error, :timeout}
-
-    class, reason ->
-      Logger.error(
-        "Plugin host #{name}: #{inspect(module)}.#{fun} forwarded to #{node} failed: " <>
-          Exception.format(class, reason)
-      )
-
-      try_nodes(rest, name, mfa, timeout, :remote_failed)
+      try_nodes(rest, name, mfa, timeout)
+    end
   end
 
   ## The process
