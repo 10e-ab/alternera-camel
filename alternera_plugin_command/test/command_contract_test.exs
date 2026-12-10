@@ -33,6 +33,24 @@ defmodule Alternera.Plugins.CommandContractTest do
              })
   end
 
+  test "an input's value may be empty text, as the editor's Add stores it" do
+    assert {:ok, %{inputs: [%{name: "id", value: ""}]}} =
+             Command.init(%{
+               "direction" => "request",
+               "host" => "erp",
+               "operation" => "x",
+               "inputs" => [%{"name" => "id", "value" => ""}]
+             })
+
+    assert {:error, ["input 1: id needs a value or a from location"]} =
+             Command.init(%{
+               "direction" => "request",
+               "host" => "erp",
+               "operation" => "x",
+               "inputs" => [%{"name" => "id"}]
+             })
+  end
+
   test "a command's answer is its body alone: there is no headers output" do
     assert Enum.map(Command.outputs(), & &1.name) == ["body"]
 

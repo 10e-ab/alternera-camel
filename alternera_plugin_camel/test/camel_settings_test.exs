@@ -23,10 +23,25 @@ defmodule Alternera.Plugins.CamelSettingsTest do
            ]
 
     assert {:error, ["host is required"]} = Camel.init(Map.delete(@base, "host"))
-    assert errors(%{"definition" => "  "}) == [{["definition"], :pattern}]
 
     assert errors(%{"definition" => String.duplicate("x", 64 * 1024 + 1)}) ==
              [{["definition"], :length}]
+  end
+
+  test "a blank definition is refused in words, not by a pattern" do
+    assert errors(%{"definition" => "  \n"}) == [{["definition"], :plugin}]
+    assert errors(%{"definition" => ""}) == [{["definition"], :plugin}]
+
+    assert {:error, ["definition is empty: write the routes, or call one on the host"]} =
+             Camel.init(Map.put(@base, "definition", " "))
+
+    # A stored blank document still refuses a load: it is not dropped to
+    # call a host route of the same name instead.
+    assert {:error, ["definition is empty" <> _]} =
+             Camel.load(Map.put(@base, "definition", ""))
+
+    assert {:ok, %{definition: "- route: {}"}} =
+             Camel.init(Map.merge(@base, %{"route" => "x", "definition" => "- route: {}"}))
   end
 
   test "a content type is a source's; an empty one is none" do
@@ -39,16 +54,56 @@ defmodule Alternera.Plugins.CamelSettingsTest do
   end
 
   test "an input row takes a value or a from location" do
-    assert errors(%{"inputs" => [%{"name" => "a"}]}) == [{["inputs", 0, "value"], :one_of}]
+    assert errors(%{"inputs" => [%{"name" => "a"}]}) == [{["inputs", 0], :plugin}]
+
+    assert {:error, ["input 1: a needs a value or a from location"]} =
+             Camel.init(Map.put(@base, "inputs", [%{"name" => "a"}]))
 
     assert errors(%{
              "inputs" => [
                %{"name" => "a", "value" => "v", "from" => %{"in" => "vars", "name" => "x"}}
              ]
-           }) == [{["inputs", 0, "from"], :one_of}]
+           }) == [{["inputs", 0, "from"], :at_most_one}]
+
+    # An empty value still holds the key: the parser refuses it beside a from.
+    assert errors(%{
+             "inputs" => [
+               %{"name" => "a", "value" => "", "from" => %{"in" => "vars", "name" => "x"}}
+             ]
+           }) == [{["inputs", 0], :plugin}]
 
     assert errors(%{"inputs" => [%{"name" => "1a", "value" => "v"}]}) ==
              [{["inputs", 0, "name"], :pattern}]
+  end
+
+  test "an input's value may be empty text, as the editor's Add stores it" do
+    # The rows Add and Add the n missing append: an empty value and, with
+    # destinations, the listed input's `as`.
+    inputs = [
+      %{"name" => "id", "value" => ""},
+      %{"name" => "who", "value" => "", "as" => "header"},
+      %{"name" => "tag", "value" => "", "omit_empty" => true}
+    ]
+
+    assert errors(%{"inputs" => inputs}) == []
+
+    assert {:ok,
+            %{
+              inputs: [
+                %{name: "id", value: "", as: :field, at: ["inputs", 0, "value"]},
+                %{name: "who", value: "", as: :header},
+                %{name: "tag", value: "", omit_empty: true}
+              ]
+            }} = Camel.init(Map.put(@base, "inputs", inputs))
+
+    assert {:ok, %{inputs: [_, _, _]}, []} = Camel.load(Map.put(@base, "inputs", inputs))
+
+    # A stored row with neither key is still skipped by a lenient load.
+    assert {:ok, %{inputs: [%{name: "id", at: ["inputs", 1, "value"]}]},
+            ["skipped: input 1: a needs a value or a from location"]} =
+             Camel.load(
+               Map.put(@base, "inputs", [%{"name" => "a"}, %{"name" => "id", "value" => ""}])
+             )
   end
 
   test "stored settings keep their shape: a boolean or number value is its text" do

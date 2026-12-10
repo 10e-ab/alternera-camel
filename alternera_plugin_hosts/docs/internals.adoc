@@ -440,13 +440,17 @@ them.
 
 Each plugin declares `settings: :cast`: the SDK checks the settings against
 the schema (`Plugin.Settings.cast/3`: unknown keys, types, the host's and
-the operation's patterns, a `definition` of at most 64 KiB that is not
-blank, the input rows with a `value` or a `from` and at most 32 of them,
+the operation's patterns, a `definition` of at most 64 KiB, the input
+rows with no more than one of `value` and `from` and at most 32 of them,
 a `content_type` only with a `source`, the locations and the To rows) and
 answers each error keyed at its field, so the step editor shows it there.
-`Step.settings_opts/2` keeps what no schema says: a written document's
-entry is a route's direct name, an input name is passed once and none the
-host reserves, and a `field` row needs a step without a source.
+`Step.settings_opts/2` keeps what no schema says: a written document is
+not blank ("definition is empty", a message a schema pattern cannot give)
+and its entry is a route's direct name, an input row holds a `value` or a
+`from` key (the parser's check: a schema rule counts an empty value as
+unset, and an empty value is one, as Add stores it), an input name is
+passed once and none the host reserves, and a `field` row needs a step
+without a source.
 
 A run resolves each input by its place in the settings
 (`Plugin.Inputs.resolve/2`) or reads it (`Plugin.Inputs.read/2`); a stored

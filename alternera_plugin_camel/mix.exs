@@ -1,7 +1,7 @@
 defmodule AlterneraPluginCamel.MixProject do
   use Mix.Project
 
-  @version "0.9.1"
+  @version "0.9.2"
   @source_url "https://github.com/10e-ab/alternera-camel"
 
   def project do
@@ -50,14 +50,14 @@ defmodule AlterneraPluginCamel.MixProject do
       licenses: ["Apache-2.0"],
       links: %{"GitHub" => @source_url, "Alternera" => "https://github.com/10e-ab/alternera"},
       files:
-        ~w(lib docs host_runtime/src host_runtime/pom.xml host_runtime/README.md host_runtime/.tool-versions host_runtime/record_native_metadata.sh plugin_host/pom.xml plugin_host/README.md plugin_host/.tool-versions plugin_host/.graalvm-version plugin_host/build_native.sh plugin_host/camel_services_metadata.py plugin_host/native-image plugin_host/examples build_hosts.sh mix.exs README.md LICENSE NOTICE)
+        ~w(lib docs host_runtime/src host_runtime/pom.xml host_runtime/README.md host_runtime/.tool-versions host_runtime/record_native_metadata.sh plugin_host/pom.xml plugin_host/README.md plugin_host/.tool-versions plugin_host/.graalvm-version plugin_host/build_native.sh plugin_host/camel_services_metadata.py plugin_host/native-image plugin_host/examples build_hosts.sh mix.exs README.md CHANGELOG.md LICENSE NOTICE)
     ]
   end
 
   defp docs do
     [
       main: "readme",
-      extras: ["README.md"],
+      extras: ["README.md", "CHANGELOG.md"],
       source_ref: "v#{@version}",
       source_url_pattern:
         "#{@source_url}/blob/v#{@version}/alternera_plugin_camel/%{path}#L%{line}"
