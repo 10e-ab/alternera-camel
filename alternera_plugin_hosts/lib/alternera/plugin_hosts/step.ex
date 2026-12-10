@@ -237,16 +237,28 @@ defmodule Alternera.PluginHosts.Step do
     end
   end
 
+  # A blank document is refused here, not by a schema pattern, whose error
+  # would show the regex: the routes are written, or the step calls one of
+  # the host's own and holds no document.
   defp entry_errors(%{op_key: key, op_noun: noun}, %{"definition" => text} = values)
        when is_binary(text) do
-    if Regex.match?(@entry, values[key]),
-      do: [],
-      else: [
-        SettingError.new(
-          [key],
-          "#{key} must name a #{noun} of the routes written here: letters, digits, _ . and -"
-        )
-      ]
+    [
+      if(String.trim(text) == "",
+        do:
+          SettingError.new(
+            ["definition"],
+            "definition is empty: write the #{noun}s, or call one on the host"
+          )
+      ),
+      if(not Regex.match?(@entry, values[key]),
+        do:
+          SettingError.new(
+            [key],
+            "#{key} must name a #{noun} of the routes written here: letters, digits, _ . and -"
+          )
+      )
+    ]
+    |> Enum.reject(&is_nil/1)
   end
 
   defp entry_errors(_step, _values), do: []
@@ -1528,7 +1540,11 @@ defmodule Alternera.PluginHosts.Step do
           item_label: "input",
           max_items: InputRows.max_inputs(),
           item: %{
-            rules: [{:one_of, ["value", "from"]}],
+            # Not `one_of`: a rule counts an empty value as unset, and a
+            # row's value may be empty text, as the editor's Add stores
+            # it (sent as "", or left out with `omit_empty`). The input
+            # parser refuses a row with neither key (`input_rows/4`).
+            rules: [{:at_most_one, ["value", "from"]}],
             fields:
               [
                 %{
@@ -1594,8 +1610,7 @@ defmodule Alternera.PluginHosts.Step do
         required: false,
         configurable: false,
         max_length: @max_definition_bytes,
-        # Not blank: the routes, or none to call one of the host's own.
-        pattern: "\\S",
+        # Not blank, checked in `entry_errors/2` for a readable message.
         # The text goes to the host whole, with the values of the tenant
         # variables and secrets it reads (`Plugin.Secret.values/4`).
         reveal: true,
