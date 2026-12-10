@@ -74,3 +74,17 @@ up first:
 ```bash
 cd alternera_plugin_hosts && ALTERNERA_CAMEL_PUBLISH=1 mix hex.publish
 ```
+
+Once the runtime is on Hex, publish the two plugins from the repository
+root. Each first fetches the runtime from Hex: with
+`ALTERNERA_CAMEL_PUBLISH=1` it is a Hex dependency, which a checkout that
+has only built it by path does not have yet, and `mix hex.publish` stops
+with "the dependency is not available".
+
+```bash
+cd alternera_plugin_camel && ALTERNERA_CAMEL_PUBLISH=1 mix deps.get && ALTERNERA_CAMEL_PUBLISH=1 mix hex.publish
+```
+
+```bash
+cd alternera_plugin_command && ALTERNERA_CAMEL_PUBLISH=1 mix deps.get && ALTERNERA_CAMEL_PUBLISH=1 mix hex.publish
+```
