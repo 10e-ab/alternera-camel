@@ -59,7 +59,9 @@ asciidoctor -o /dev/null --failure-level=WARN docs/internals.adoc
 1. Run Alternera's tests against `main` here (above).
 2. Bump `@version` in the three `mix.exs` files, tag `v<version>`, and
    publish them to Hex (below).
-3. In Alternera, change the requirement in its `camel/1` helper.
+3. In Alternera, change the three packages' requirement in
+   `config/plugin_packages.exs` and update its `mix.lock` once they are on
+   Hex.
 
 ## Publishing
 
