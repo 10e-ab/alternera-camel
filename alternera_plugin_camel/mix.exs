@@ -1,7 +1,7 @@
 defmodule AlterneraPluginCamel.MixProject do
   use Mix.Project
 
-  @version "0.9.2"
+  @version "0.9.3"
   @source_url "https://github.com/10e-ab/alternera-camel"
 
   def project do
@@ -35,7 +35,7 @@ defmodule AlterneraPluginCamel.MixProject do
 
   defp deps do
     [
-      sdk(:alternera_plugin_sdk, "~> 0.10.1"),
+      sdk(:alternera_plugin_sdk, "~> 0.10.2"),
       sdk(:alternera_plugin_editor, "~> 0.10.0"),
       # The plugin hosts' runtime and the step it runs.
       sibling(:alternera_plugin_hosts),

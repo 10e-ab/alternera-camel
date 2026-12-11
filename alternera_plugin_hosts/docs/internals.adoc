@@ -18,7 +18,10 @@ command from its entry (`host_spec/1`) and claims the suffix of its hosts'
 HTTP channel (`upstream_suffix/0`). Every function of `PluginHosts` takes
 the kind first, and each kind has its own registries, supervisor and
 suffix, so a Camel host and a command host may share a name. Whoever runs
-the proxy configures the hosts: the kind's application env lists them
+the proxy configures the hosts in the installation's settings file, which
+the proxy checks against the kind's installation schema
+(`PluginHosts.hosts_schema/1` with the kind's own fields) and puts into the
+kind's application env, where they are listed
 with their credentials, each belongs to one tenant, named by its slug
 (`tenant: "acme"`, <<plugin-hosts-tenant>>), and each is a pool of members
 (`PluginHosts.Pool`) under the kind's `PluginHosts.Supervisor`
@@ -173,8 +176,9 @@ members), the `:pg` scope `<Kind>.HostScope` and `PluginHosts.Cluster`
 and `PluginHosts.Starter`, which starts one `PluginHosts.Pool` there per
 host the kind's application env lists (`:alternera_plugin_camel, :hosts`,
 `:alternera_plugin_command, :hosts`) once its tenant is looked up
-(<<plugin-hosts-tenant>>). Only the dev config's example lists any
-(`EXTERNAL_PLUGINS_EXAMPLE=1`), so by default only the registries start. A
+(<<plugin-hosts-tenant>>). The proxy fills that env from the
+installation's settings file (`hosts_schema/1`); with no `hosts` there
+only the registries start. A
 pool is a `:one_for_all` supervisor of a `DynamicSupervisor` and a
 `Pool.Manager`. The `DynamicSupervisor` runs the members,
 `PluginHosts.Host` processes started `restart: :temporary`, each the owner

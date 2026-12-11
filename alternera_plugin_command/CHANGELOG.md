@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.3 (2026-12-10)
+
+- `installation_schema/0`: the command hosts as the installation's
+  settings file gives them (`alternera_plugin_command: hosts: [...]`),
+  `executable`, `args` and `cd` beside the fields every host takes (`env`
+  and `secret_env` among them).
+- An entry's `env` and `secret_env` may be maps of names to values.
+- Requires `alternera_plugin_sdk` ~> 0.10.2 and `alternera_plugin_hosts`
+  0.9.3.
+
 ## 0.9.2 (2026-12-10)
 
 Requires `alternera_plugin_hosts` 0.9.2, whose step fixes a regression of

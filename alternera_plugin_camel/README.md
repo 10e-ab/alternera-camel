@@ -7,15 +7,20 @@ shipped: `PluginRegistry` lists it in `@shipped`, so every installation
 installs it; where no host is configured, a Camel step has no host to
 pick.
 
-Whoever runs the proxy configures the hosts, under the package's own
-application; each belongs to one tenant, named by its slug:
+Whoever runs the proxy configures the hosts, in the installation's
+settings file (the YAML file `ALTERNERA_PLUGINS_CONFIG` names), under the
+package's name; each belongs to one tenant, named by its slug. The proxy
+checks the section against `Plugins.Camel.installation_schema/0` before it
+starts:
 
-    config :alternera_plugin_camel,
-      hosts: [
-        %{name: "erp", routes: ["file:…/*.yaml"], protocol: :http2, tenant: "acme",
-          pool: %{min: 0, max: 8, idle_minutes: 30},
-          variables: ["ERP_SCHEMA", "secret.ERP_PASSWORD"]}
-      ]
+    alternera_plugin_camel:
+      hosts:
+        - name: erp
+          routes: ["file:…/*.yaml"]
+          protocol: http2
+          tenant: acme
+          pool: { min: 0, max: 8, idle_minutes: 30 }
+          variables: [ERP_SCHEMA, secret.ERP_PASSWORD]
 
 `variables` names the tenant variables the host's routes read as
 `{{ERP_SCHEMA}}` and `{{secret.ERP_PASSWORD}}`: the proxy sends their

@@ -13,15 +13,17 @@ defmodule Alternera.Plugins.Camel do
         "targets" => [%{"output" => "body", "to" => %{"in" => "vars", "name" => "customer"}}]}
 
   The step itself is `Alternera.PluginHosts.Step`; this module is the
-  kind of its hosts (`PluginHosts.Kind`): their configuration,
+  kind of its hosts (`PluginHosts.Kind`): their configuration, in the
+  installation's settings file (checked against `installation_schema/0`),
 
-      config :alternera_plugin_camel,
-        hosts: [
-          %{name: "erp", pool: %{min: 2, max: 2}, protocol: :http2,
-            routes: ["file:/etc/alternera/routes/erp/*.yaml"],
-            properties: "file:/etc/alternera/routes/erp/erp.properties",
-            tenant: "acme"}
-        ]
+      alternera_plugin_camel:
+        hosts:
+          - name: erp
+            pool: { min: 2, max: 2 }
+            protocol: http2
+            routes: ["file:/etc/alternera/routes/erp/*.yaml"]
+            properties: file:/etc/alternera/routes/erp/erp.properties
+            tenant: acme
 
   their command (`Plugins.Camel.HostSpec`, from `root`, `routes`,
   `properties`, `native`, `java`, `jvm_args`, `env`, `debug_ops`,
@@ -157,6 +159,145 @@ defmodule Alternera.Plugins.Camel do
   @impl Alternera.Plugin.Provisional.Upstream
   def tls(host), do: Endpoint.tls(__MODULE__, host)
 
+  ## Installation settings
+
+  # The Camel hosts, from the installation's settings file
+  # (`alternera_plugin_camel: hosts:`), each a Maven project of routes.
+  @impl Alternera.Plugin
+  def installation_schema do
+    PluginHosts.hosts_schema([
+      %{
+        key: "root",
+        type: :string,
+        required: false,
+        description: "The built host project (default this package's plugin_host)."
+      },
+      %{
+        key: "routes",
+        type: :list,
+        required: false,
+        item: :string,
+        description: "Camel routes include patterns (file:/path/*.yaml)."
+      },
+      %{
+        key: "properties",
+        type: :string,
+        required: false,
+        description: "A Camel properties location (file:/path/app.properties)."
+      },
+      %{
+        key: "classpath",
+        type: :list,
+        required: false,
+        item: :string,
+        description: "The JVM's whole classpath, relative to root (default target/lib/*)."
+      },
+      %{
+        key: "java",
+        type: :string,
+        required: false,
+        description: "The java executable (default the one on the path)."
+      },
+      %{
+        key: "jvm_args",
+        type: :list,
+        required: false,
+        item: :string,
+        description: "Arguments to the JVM."
+      },
+      %{
+        key: "native",
+        type: :boolean,
+        required: false,
+        description: "Run the GraalVM native image target/plugin-host instead of a JVM."
+      },
+      %{
+        key: "debug_ops",
+        type: :boolean,
+        required: false,
+        description: "Offer the host's debugging operations."
+      },
+      %{
+        key: "written_routes",
+        type: :map,
+        required: false,
+        description: "Lets steps write the routes they call, within these rules.",
+        fields: [
+          %{
+            key: "components",
+            type: :list,
+            required: false,
+            item: :string,
+            description: "Camel components a written route may use."
+          },
+          %{
+            key: "languages",
+            type: :list,
+            required: false,
+            item: :string,
+            description: "Expression languages a written route may use."
+          },
+          %{
+            key: "beans",
+            type: :list,
+            required: false,
+            item: :string,
+            description: "Beans of the host a written route may use."
+          },
+          %{
+            key: "calls",
+            type: :list,
+            required: false,
+            item: :string,
+            description: "Routes of the host a written route may call."
+          },
+          %{
+            key: "max_definitions",
+            type: :integer,
+            required: false,
+            range: {1, 10_000},
+            description: "The most written documents."
+          },
+          %{
+            key: "max_bytes",
+            type: :integer,
+            required: false,
+            range: {1, 16_777_216},
+            description: "The largest written document."
+          },
+          %{
+            key: "bean_types",
+            type: :list,
+            required: false,
+            item: :string,
+            description: "Class names of the beans a document may define."
+          },
+          %{
+            key: "jdbc_urls",
+            type: :list,
+            required: false,
+            item: :string,
+            description: "JDBC URL patterns, with *, a defined data source may use."
+          },
+          %{
+            key: "max_pool_size",
+            type: :integer,
+            required: false,
+            range: {1, 1_000},
+            description: "The largest pool a defined data source may have."
+          },
+          %{
+            key: "bean_idle_seconds",
+            type: :integer,
+            required: false,
+            range: {1, 86_400},
+            description: "Seconds before an idle defined bean is closed."
+          }
+        ]
+      }
+    ])
+  end
+
   ## The hosts' kind
 
   @impl PluginHosts.Kind
@@ -185,11 +326,11 @@ defmodule Alternera.Plugins.Camel do
       :native,
       :java,
       :jvm_args,
-      :env,
       :debug_ops,
       :classpath,
       :log_path
     ])
+    |> Map.put(:env, PluginHosts.host_env(entry))
     |> put_written_routes(entry)
     |> put_max_frame(entry)
     |> Map.put(:watch, Map.get(entry, :reload) == :watch)
@@ -205,7 +346,7 @@ defmodule Alternera.Plugins.Camel do
 
   # The Host's frame limit (an entry's `host_opts`) is the host's too.
   defp put_max_frame(spec, entry) do
-    case entry |> Map.get(:host_opts, []) |> Keyword.get(:max_frame_bytes) do
+    case entry |> PluginHosts.host_opts() |> Keyword.get(:max_frame_bytes) do
       nil -> spec
       bytes -> Map.put(spec, :max_frame, bytes)
     end

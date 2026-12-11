@@ -13,18 +13,29 @@ defmodule Alternera.PluginHosts do
   ## Configuration
 
   Whoever runs the proxy defines the hosts, with their credentials, in the
-  application environment of their kind's plugin
-  (`c:PluginHosts.Kind.hosts_app/0`), and every host belongs to one tenant,
+  installation's settings file, under the package of their kind's plugin
+  (`c:PluginHosts.Kind.hosts_app/0`); every host belongs to one tenant,
   named by its slug:
 
-      config :alternera_plugin_camel,
-        hosts: [
-          %{name: "erp", pool: %{min: 0, max: 8, idle_minutes: 30},
-            routes: ["file:/etc/alternera/routes/erp/*.yaml"],
-            properties: "file:/etc/alternera/routes/erp/erp.properties",
-            variables: ["ERP_SCHEMA", "secret.ERP_PASSWORD"],
-            tenant: "acme"}
-        ]
+      alternera_plugin_camel:
+        hosts:
+          - name: erp
+            pool: { min: 0, max: 8, idle_minutes: 30 }
+            routes: ["file:/etc/alternera/routes/erp/*.yaml"]
+            properties: file:/etc/alternera/routes/erp/erp.properties
+            variables: [ERP_SCHEMA, secret.ERP_PASSWORD]
+            tenant: acme
+
+  The proxy checks the file against the plugin's installation schema,
+  `hosts_schema/1` with the kind's own fields, before anything starts, and
+  puts the entries into the application environment as the schema casts
+  them: maps with atom keys, `protocol: http2` as `:http2`, `env` and
+  `secret_env` maps of names to values (`host_env/1`; `secret_env`'s
+  values are credentials, masked wherever the settings are shown, and
+  written outside dev as references), `host_opts` a map (`host_opts/1`).
+  Elixir config's form (`config :alternera_plugin_camel, hosts: [%{...}]`)
+  is read by the same helpers but not checked against the schema: only
+  `problem/1` checks it, at boot.
 
   Each host is a pool of members (`PluginHosts.Pool`): `pool` says how
   many, `min` (default 1, at least 0), `max` (default 4, from `min` and 1
@@ -136,6 +147,9 @@ defmodule Alternera.PluginHosts do
   @pool_defaults %{min: 1, max: 4, idle_minutes: 10, grow_at: 8}
   @pool_max 64
   @secrets_ttl_ms 60_000
+
+  # An environment variable's name, as `env` and `secret_env` take it.
+  @env_name "^[A-Za-z_][A-Za-z0-9_]*$"
   @labels %{
     frames: "JSON frames over Ports",
     msgpack: "MessagePack over Ports",
@@ -287,6 +301,147 @@ defmodule Alternera.PluginHosts do
   @doc "Whether `name` can be a host's name (what a step's `host` setting holds)."
   def name?(name), do: is_binary(name) and Regex.match?(@name, name)
 
+  @doc """
+  The installation schema of a kind's hosts (`c:Alternera.Plugin.installation_schema/0`
+  of its plugin): `hosts`, a list of entries, each the fields every kind
+  takes (`name`, `tenant`, `pool`, `protocol`, `variables`, `reload`,
+  `host_opts`, `log_path`, `env`, `secret_env`) and `kind_fields`, the ones its `host_spec/1`
+  reads. The proxy checks the installation's file against it before
+  anything starts (`Alternera.Plugin.Installation`), so a mistake stops
+  the boot with its path; `problem/1` still checks what one field cannot
+  say (a pool's `max` from its `min`, a name or a variable listed twice)
+  and leaves such an entry out at boot.
+  """
+  @spec hosts_schema([Alternera.Plugin.schema_field()]) :: [Alternera.Plugin.schema_field()]
+  def hosts_schema(kind_fields) do
+    [
+      %{
+        key: "hosts",
+        type: :list,
+        required: false,
+        item_label: "Host",
+        description: "The hosts, each a pool of members that belongs to one tenant.",
+        item: %{fields: entry_fields() ++ kind_fields}
+      }
+    ]
+  end
+
+  defp entry_fields do
+    [
+      %{
+        key: "env",
+        type: :map,
+        required: false,
+        key_pattern: @env_name,
+        description: "Environment variables of each member: text, a number or a boolean."
+      },
+      %{
+        key: "secret_env",
+        type: :map,
+        required: false,
+        secret: true,
+        key_pattern: @env_name,
+        description:
+          "Environment variables of each member that hold credentials: never shown or logged, " <>
+            "and outside dev written as references (${env:NAME}, ${file:/path})."
+      },
+      %{
+        key: "name",
+        type: :string,
+        required: true,
+        pattern: Regex.source(@name),
+        description: "The host's name, as a step names it: unique within its tenant."
+      },
+      %{
+        key: "tenant",
+        type: :string,
+        required: true,
+        pattern: Regex.source(@slug),
+        description: "The slug of the tenant whose steps call the host."
+      },
+      %{
+        key: "pool",
+        type: :map,
+        required: false,
+        description: "How many members run.",
+        fields: [
+          %{
+            key: "min",
+            type: :integer,
+            required: false,
+            range: {0, @pool_max},
+            description: "Members kept running (default 1; 0 starts one on demand)."
+          },
+          %{
+            key: "max",
+            type: :integer,
+            required: false,
+            range: {1, @pool_max},
+            description: "The most members (default 4)."
+          },
+          %{
+            key: "idle_minutes",
+            type: :integer,
+            required: false,
+            range: {1, 10_080},
+            description: "Minutes without a call before a member beyond min stops (default 10)."
+          },
+          %{
+            key: "grow_at",
+            type: :integer,
+            required: false,
+            range: {1, 10_000},
+            description: "Calls in flight on every member before one more starts (default 8)."
+          }
+        ]
+      },
+      %{
+        key: "protocol",
+        type: :enum,
+        required: false,
+        values: @protocols,
+        description: "How calls reach the host (default frames)."
+      },
+      %{
+        key: "variables",
+        type: :list,
+        required: false,
+        item: :string,
+        description: "The tenant variables the host's own routes read: NAME or secret.NAME."
+      },
+      %{
+        key: "reload",
+        type: :enum,
+        required: false,
+        values: [false, true, :watch],
+        description:
+          "A Reload button in the step editor (true), and for Camel a reload when route files change (watch)."
+      },
+      %{
+        key: "log_path",
+        type: :string,
+        required: false,
+        description: "The host's log file."
+      },
+      %{
+        key: "host_opts",
+        type: :map,
+        required: false,
+        description: "Tunables of each member's Host process.",
+        fields:
+          for key <- Host.tunables() do
+            %{
+              key: Atom.to_string(key),
+              type: :integer,
+              required: false,
+              range: {1, 2_147_483_647},
+              description: "Host's #{key}."
+            }
+          end
+      }
+    ]
+  end
+
   @doc "The protocols a host entry can name."
   def protocols, do: @protocols
 
@@ -315,6 +470,12 @@ defmodule Alternera.PluginHosts do
       not slug?(Map.get(entry, :tenant)) ->
         "`tenant` #{inspect(Map.get(entry, :tenant))} is not a tenant's slug: " <>
           "every host belongs to one tenant, say `tenant: \"<its slug>\"`"
+
+      not env_values?(Map.get(entry, :env, [])) ->
+        "`env` holds a value that is not text, a number or a boolean"
+
+      not env_values?(Map.get(entry, :secret_env, [])) ->
+        "`secret_env` holds a value that is not text, a number or a boolean"
 
       not variables?(Map.get(entry, :variables, [])) ->
         "`variables` #{inspect(entry.variables)} is not a list of tenant variables as a " <>
@@ -1059,8 +1220,44 @@ defmodule Alternera.PluginHosts do
          |> Map.merge(variables_spec(entry, tenant_id)),
        registry: pool_registry(kind),
        supervisor_name: {:via, Registry, {registry(kind), {:pool_sup, key}, entry}}
-     ] ++ Map.get(entry, :host_opts, [])}
+     ] ++ host_opts(entry)}
   end
+
+  @doc """
+  An entry's `host_opts` as a keyword list: Elixir config writes one, the
+  installation's file a map.
+  """
+  @spec host_opts(map()) :: keyword()
+  def host_opts(entry), do: entry |> Map.get(:host_opts, []) |> Enum.to_list()
+
+  @doc """
+  An entry's `env` and `secret_env` as `{name, value}` pairs, a name in
+  both taking `secret_env`'s value: Elixir config writes a list of them,
+  the installation's file a map.
+  """
+  @spec host_env(map()) :: [{String.t(), term()}]
+  def host_env(entry) do
+    secret = env_pairs(Map.get(entry, :secret_env, []))
+    names = MapSet.new(secret, &elem(&1, 0))
+
+    entry
+    |> Map.get(:env, [])
+    |> env_pairs()
+    |> Enum.reject(fn {name, _value} -> MapSet.member?(names, name) end)
+    |> Kernel.++(secret)
+  end
+
+  defp env_pairs(env), do: Enum.map(env, fn {name, value} -> {to_string(name), value} end)
+
+  # A variable's value reaches the member as text: a map or a list has none.
+  defp env_values?(env) when is_map(env) or is_list(env) do
+    Enum.all?(env, fn
+      {_name, value} -> is_binary(value) or is_number(value) or is_boolean(value)
+      _other -> false
+    end)
+  end
+
+  defp env_values?(_env), do: false
 
   # How the Host reads the values it sends before each start's hello.
   defp variables_spec(entry, tenant_id) do
