@@ -1,7 +1,7 @@
 defmodule AlterneraPluginHosts.MixProject do
   use Mix.Project
 
-  @version "0.9.2"
+  @version "0.9.3"
   @source_url "https://github.com/10e-ab/alternera-camel"
 
   def project do
@@ -27,7 +27,7 @@ defmodule AlterneraPluginHosts.MixProject do
 
   defp deps do
     [
-      sdk(:alternera_plugin_sdk, "~> 0.10.1"),
+      sdk(:alternera_plugin_sdk, "~> 0.10.2"),
       # The step editor core (`PluginHosts.StepEditor`).
       sdk(:alternera_plugin_editor, "~> 0.10.0"),
       # MessagePack payloads of a host over Ports (`PluginHosts.Frame`).

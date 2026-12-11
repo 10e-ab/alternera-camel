@@ -215,6 +215,10 @@ defmodule Alternera.PluginHosts.Host do
     }
   end
 
+  @doc "The tunables an entry's `host_opts` may set, each an integer."
+  @spec tunables() :: [atom()]
+  def tunables, do: Keyword.keys(@defaults)
+
   @doc """
   Calls operation `op` with `input` (JSON-ready). Returns `{:ok, values}`,
   the reply's `values` map, or `{:error, t:error/0}`; an error the

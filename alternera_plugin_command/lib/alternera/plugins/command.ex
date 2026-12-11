@@ -11,16 +11,18 @@ defmodule Alternera.Plugins.Command do
         "targets" => [%{"output" => "body", "to" => %{"in" => "vars", "name" => "quote"}}]}
 
   The step itself is `Alternera.PluginHosts.Step`; this module is the
-  kind of its hosts (`PluginHosts.Kind`): their configuration, with the
-  program as given,
+  kind of its hosts (`PluginHosts.Kind`): their configuration, in the
+  installation's settings file (checked against `installation_schema/0`),
+  with the program as given,
 
-      config :alternera_plugin_command,
-        hosts: [
-          %{name: "pricing", pool: %{min: 2, max: 2},
-            executable: "/opt/pricing/bin/host",
-            args: ["--config", "/etc/pricing.toml"], protocol: :msgpack,
-            tenant: "acme"}
-        ]
+      alternera_plugin_command:
+        hosts:
+          - name: pricing
+            pool: { min: 2, max: 2 }
+            executable: /opt/pricing/bin/host
+            args: ["--config", "/etc/pricing.toml"]
+            protocol: msgpack
+            tenant: acme
 
   (`executable`, `args`, `cd`, `env` and `log_path`; `pool` and the rest
   as for every plugin host, `PluginHosts`), and the suffix of
@@ -124,6 +126,26 @@ defmodule Alternera.Plugins.Command do
   @impl Alternera.Plugin.Provisional.Upstream
   def tls(host), do: Endpoint.tls(__MODULE__, host)
 
+  ## Installation settings
+
+  # The command hosts, from the installation's settings file
+  # (`alternera_plugin_command: hosts:`): any program that speaks the
+  # protocol.
+  @impl Alternera.Plugin
+  def installation_schema do
+    PluginHosts.hosts_schema([
+      %{
+        key: "executable",
+        type: :string,
+        required: true,
+        min_length: 1,
+        description: "The program each member runs."
+      },
+      %{key: "args", type: :list, required: false, item: :string, description: "Its arguments."},
+      %{key: "cd", type: :string, required: false, description: "The directory it runs in."}
+    ])
+  end
+
   ## The hosts' kind
 
   @impl PluginHosts.Kind
@@ -139,7 +161,7 @@ defmodule Alternera.Plugins.Command do
       executable: entry.executable,
       args: Map.get(entry, :args, []),
       cd: Map.get(entry, :cd),
-      env: Map.get(entry, :env, []),
+      env: PluginHosts.host_env(entry),
       log_path:
         Map.get_lazy(entry, :log_path, fn -> PluginHosts.default_log_path(__MODULE__, entry) end)
     }

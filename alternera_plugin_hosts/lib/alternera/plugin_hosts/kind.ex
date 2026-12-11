@@ -13,7 +13,10 @@ defmodule Alternera.PluginHosts.Kind do
   (`PluginHosts.Endpoint`).
   """
 
-  @doc "The application whose environment holds the kind's `hosts` (`config <app>, hosts: […]`)."
+  @doc """
+  The application whose environment holds the kind's `hosts`: the section
+  of the installation's settings file named after it (`<app>: hosts: […]`).
+  """
   @callback hosts_app() :: atom()
 
   @doc "The kind's name in log lines and messages: `\"Camel\"`."

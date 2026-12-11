@@ -6,15 +6,19 @@ speaks the plugin hosts' protocol. It is built on the plugin hosts'
 runtime, `alternera_plugin_hosts`, and is experimental: installed only
 while `:alternera, :experimental_plugins` is true.
 
-Whoever runs the proxy configures the hosts, under the package's own
-application, with the program as given; each belongs to one tenant, named
-by its slug:
+Whoever runs the proxy configures the hosts, in the installation's
+settings file (the YAML file `ALTERNERA_PLUGINS_CONFIG` names), under the
+package's name, with the program as given; each belongs to one tenant,
+named by its slug. The proxy checks the section against
+`Plugins.Command.installation_schema/0` before it starts:
 
-    config :alternera_plugin_command,
-      hosts: [
-        %{name: "pricing", executable: "/opt/pricing/bin/host", protocol: :msgpack, tenant: "acme",
-          pool: %{min: 0, max: 8, idle_minutes: 30}}
-      ]
+    alternera_plugin_command:
+      hosts:
+        - name: pricing
+          executable: /opt/pricing/bin/host
+          protocol: msgpack
+          tenant: acme
+          pool: { min: 0, max: 8, idle_minutes: 30 }
 
 Each host is a pool of copies of the program (defaults `min: 1, max: 4,
 idle_minutes: 10`): `min` run always, more start up to `max` while every
