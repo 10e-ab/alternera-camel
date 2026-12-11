@@ -73,12 +73,16 @@ up first:
 1. `alternera_plugin_hosts`
 2. `alternera_plugin_camel`, `alternera_plugin_command`
 
+Each command below runs from the repository root and fetches the package's
+dependencies first: `mix hex.publish` stops with "the dependency is not
+available" in a package whose dependencies were never fetched there.
+
 ```bash
-cd alternera_plugin_hosts && ALTERNERA_CAMEL_PUBLISH=1 mix hex.publish
+cd alternera_plugin_hosts && ALTERNERA_CAMEL_PUBLISH=1 mix deps.get && ALTERNERA_CAMEL_PUBLISH=1 mix hex.publish
 ```
 
-Once the runtime is on Hex, publish the two plugins from the repository
-root. Each first fetches the runtime from Hex: with
+Once the runtime is on Hex, publish the two plugins. Each fetches the
+runtime from Hex: with
 `ALTERNERA_CAMEL_PUBLISH=1` it is a Hex dependency, which a checkout that
 has only built it by path does not have yet, and `mix hex.publish` stops
 with "the dependency is not available".
