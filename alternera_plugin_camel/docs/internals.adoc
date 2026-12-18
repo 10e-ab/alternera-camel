@@ -107,6 +107,17 @@ property, with `org.apache.camel.…`, on both channels (`CamelRuntime.call`):
 `invalid_input`, a 400 over HTTP, written to its log. A name the step
 cannot save never reaches the exchange.
 
+The refusal is by prefix, so it covers Camel's own names only. A
+component whose producer reads a header without the `Camel` prefix
+(camel-salesforce's `sObjectName`, camel-jira's `IssueKey`) takes it from
+a step's header row as it takes any other: an input's name is a letter or
+`_`, then letters, digits and `_` (`Plugin.Input.name?/1`), which rules
+out the dotted and hyphenated ones (`kafka.OVERRIDE_TOPIC`,
+`Long-Running-Action`) and nothing else. None of the components in
+`plugin_host/pom.xml` reads such a header. A host route on a component
+that does removes the header first (`removeHeaders`), or sets it itself,
+when a step must not choose it.
+
 Routes reload in place (`reloads_in_place?/0` is true,
 <<plugin-hosts-reload>>). On a `reload` frame the host
 (`CamelRuntime.reload`) finds the route files again from its `--routes`
@@ -268,6 +279,23 @@ and column:
   than `{{NAME}}` or `{{secret.NAME}}` whose key is among the definition's
   values, since Camel resolves any other key from the host (its properties
   file, `env:`, `sys:`).
+* *Values* (`WrittenGuard.values`, `WrittenGuard.filled`): Camel fills a
+  `{{NAME}}` in before it parses the expression, name or URI it is in, so
+  the text checks alone would pass what a value turns into. A value a
+  route reads (not one only a bean's properties read) that holds `${`,
+  `$simple{` or `{{`: the first two would be simple no check read, the
+  third a placeholder Camel fills in from the host. A value that makes
+  one of those with what is beside it once filled in: the routes text is
+  filled in, and each `${`, `$simple{` or `{{` in it that takes a
+  character from a value is refused (a value `$` before `{env:X}`, two
+  values `$` and `{env:X}`, or `{` before `{sys:x}}`); an empty value
+  counts where one straddles it. A URI that, with its
+  values filled in, names a bean the text does not (`#name`, `%23name`,
+  `RAW(#name)` as a value), has an option the text does not or lacks one
+  it has (a value with `&`, or one that opens a `RAW(` over the options
+  after it), or holds a `?` from a value before the text's own. A URI
+  written without options may take them from a value (`http:{{URL}}`).
+  The refusal names the placeholder or the step, never the value.
 * *Structure,* read with snakeyaml-engine before Camel sees the text,
   because Camel binds a `beans:` entry while it loads: anything but a list
   of `route:` entries and at most one `beans:` entry, written as a block
@@ -281,9 +309,27 @@ and column:
 * *Steps:* any outside `WrittenGuard.STEPS` (`to`, `toD`, `setBody`,
   `setHeader`, `setProperty`, `setVariable`, `transform`, `convertBodyTo`,
   the four removes, `choice`, `filter`, `split`, `log`, `stop`, `doTry`,
-  `doCatch`, `doFinally`); a split with an aggregation strategy, executor
-  or onPrepare; a log with a logger; `convertBodyTo` a type outside
-  `WrittenGuard.CONVERT_TYPES`.
+  `doCatch`, `doFinally`); a split with an aggregation strategy, executor,
+  onPrepare, resume strategy or watermark (a `watermarkExpression` is
+  simple); a log with a logger or a `logLanguage` other than `simple`
+  (it names the language of the message, any the host has);
+  `convertBodyTo` a type outside `WrittenGuard.CONVERT_TYPES`.
+* *Names:* a name that is not plain (`WrittenGuard.PLAIN_NAME`: a letter
+  or `_`, then letters, digits, `_`, `.` and `-`) where a step sets or
+  reads a header, exchange property or variable by name: `setHeader`,
+  `setProperty` and `setVariable` (Camel evaluates a name that holds
+  `${…}` as simple), a `to`'s or `toD`'s `variableSend` and
+  `variableReceive`, a filter's `statusPropertyName`, the text of a
+  `header`, `exchangeProperty` or `variable` expression, and an
+  expression's `source`. That rules out the `global:` and `route:`
+  variable stores, which all exchanges of the host share. A header or
+  exchange property a step sets whose name starts with `camel` or
+  `org.apache.camel.`, in any case (`WrittenGuard.camelName`): the
+  control names refused in a step's inputs, here without `Alternera…`,
+  since a route sets the `AlterneraError…` properties to fail on purpose.
+  A header (not a property) whose name starts with `alternera` is refused
+  too (`CamelRuntime.controlName`): an answer leaves it out and a call of
+  a host route takes it off, so it would be dropped without a word.
 * *Endpoints:* a route that does not start at `direct:<name>`, two that
   start at the same name; a `to` or `toD` whose scheme is not literal or
   not `direct` or listed in `components`; a `direct:` target neither of
@@ -305,7 +351,14 @@ and column:
   would otherwise run as the host's own data source.
 * *Expressions:* a language not in `languages` (default `simple`,
   `constant`, `header`, `exchangeProperty`, `variable`, `jsonpath`); a
-  result type outside `java.lang`; in simple, anywhere it appears (an
+  result type outside `java.lang`; a `${` in an expression that is
+  neither simple nor a constant, nor in any other text option of such
+  an expression (`WrittenGuard.options`, every `get…` of the definition
+  that returns a String), since camel-jsonpath evaluates a path that
+  holds one as simple before it reads it (the guard also sets
+  `allowSimple` to `false` on every jsonpath definition) and `tokenize`
+  evaluates its `token`, `endToken` and `groupDelimiter` as simple; in simple,
+  anywhere it appears (an
   expression, a log message, a URI), a token that is not the body and its
   `[indexes]`, `bodyOneLine`, a header, exchange property or variable by
   name, the exchange's, route's and step's ids, `messageTimestamp`, `uuid`,
@@ -451,6 +504,24 @@ so it never lands in `target/lib`, which every host loads.
 
 A route still runs with the credentials of what it calls: with `sql` and
 a listed data source it runs any statement that login allows.
+
+A host route in `calls` is the exception: it runs what the installation
+wrote. A written route's `to: direct:<name>` of one is wrapped
+(`WrittenRoutes.HOST_CALL`, an intercept strategy on the `to`, so the
+trace shows no step for it) and takes every header whose name is Camel's
+or the host's own (`CamelRuntime.controlName`) off the message before the
+host route runs, as a step's call of that route may not carry one, and
+with them the exchange properties named `Camel…` and Camel's charset
+(`CamelCharsetName`, which the host route's converters would read).
+Camel's other internal state (split index, error handling) is not among
+`getProperties()` and stays. The guard refuses a `setHeader` of such a
+name (an `Alternera…` exchange property stays a route's to set, for
+`RouteOutcome`), but a granted component can
+put a header of any name on the exchange (camel-sql's `outputHeader`),
+and camel-sql would run a `CamelSqlQuery` header in place of the host
+route's query. The headers stay off after the call: a written route that
+reads `CamelHttpResponseCode` reads it before it calls a host route. A
+call of the document's own route keeps them.
 
 [[camel-written-tools]]
 The plugin adds two MCP tools (`Plugin.Provisional.Tools`,

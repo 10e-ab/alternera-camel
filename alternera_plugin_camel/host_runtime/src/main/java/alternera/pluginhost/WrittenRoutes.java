@@ -243,7 +243,7 @@ final class WrittenRoutes {
             throws WrittenGuard.Refused {
         WrittenGuard.Parsed parsed = WrittenGuard.text(text, values, rules);
         List<RouteDefinition> routes = load(hash, parsed.routes());
-        List<String> names = WrittenGuard.model(routes, rules.withBeans(parsed.beanNames()));
+        List<String> names = WrittenGuard.model(routes, rules.withBeans(parsed.beanNames()), values);
         WrittenGuard.componentDefaults(context, routes, rules);
         List<WrittenBeans.Resolved> resolved = beans.resolve(parsed.beans(), values);
 
@@ -408,6 +408,16 @@ final class WrittenRoutes {
             diagnostics.add(diagnostic("error", e.getMessage(), e.line, e.column));
             return answer;
         }
+        // Before Camel reads the text, as a define checks them. Not when a
+        // placeholder is refused already: one finding for one line.
+        if (!textRefused) {
+            try {
+                WrittenGuard.values(parsed.routes(), values);
+            } catch (WrittenGuard.Refused e) {
+                diagnostics.add(diagnostic("error", e.getMessage(), e.line, e.column));
+                textRefused = true;
+            }
+        }
         List<RouteDefinition> routes;
         try {
             routes = load("check", parsed.routes());
@@ -417,7 +427,8 @@ final class WrittenRoutes {
         }
 
         List<WrittenGuard.Refused> found = new ArrayList<>();
-        List<String> names = WrittenGuard.modelFindings(routes, rules.withBeans(parsed.beanNames()), found);
+        List<String> names =
+                WrittenGuard.modelFindings(routes, rules.withBeans(parsed.beanNames()), values, found);
         WrittenGuard.componentFindings(context, routes, rules, found);
         // Listed with a refused placeholder too, so fixing one does not
         // uncover the other; a bean is then not started with the routes.
@@ -581,6 +592,9 @@ final class WrittenRoutes {
                 String target = RouteInputs.direct(to.getUri());
                 if (target != null && names.contains(target)) to.setUri("direct:" + hash + "." + target);
                 else to.setUri(beans(to.getUri(), beanNames));
+                // A host route (`calls`): called as a step calls one,
+                // without Camel's control headers.
+                if (target != null && !names.contains(target)) to.addInterceptStrategy(HOST_CALL);
             }
             if (node instanceof org.apache.camel.model.ToDynamicDefinition to) {
                 to.setUri(beans(to.getUri(), beanNames));
@@ -606,6 +620,37 @@ final class WrittenRoutes {
             }
         }
     }
+
+    /**
+     * Wraps a written route's call of a host route ({@code calls}): the
+     * headers of Camel's own or the host's ({@link CamelRuntime#controlName})
+     * are taken off the message before the host route runs, as {@link
+     * CamelRuntime#call} refuses them from a step. The guard refuses a
+     * {@code setHeader} of such a name, but a granted component may set a
+     * header of any name (camel-sql's {@code outputHeader}), and the host
+     * route's components read theirs before its own settings ({@code
+     * CamelSqlQuery} replaces a camel-sql query). Camel's own exchange
+     * properties go too ({@code CamelCharsetName}, which {@code
+     * convertBodyTo} sets and the host route's converters read), but not
+     * Camel's internal state. They stay off after the call. No step of
+     * its own, so a trace shows none.
+     */
+    private static final org.apache.camel.spi.InterceptStrategy HOST_CALL = (context, definition, target, next) ->
+            new org.apache.camel.support.processor.DelegateAsyncProcessor(target) {
+                @Override
+                public boolean process(org.apache.camel.Exchange exchange, org.apache.camel.AsyncCallback callback) {
+                    exchange.getMessage().getHeaders().keySet().removeIf(CamelRuntime::controlName);
+                    // Camel's own exchange properties a component or step
+                    // set, such as convertBodyTo's charset, which the host
+                    // route's converters would read. Camel's internal state
+                    // (split index, error handling) is kept apart from
+                    // getProperties() and stays; of it, only the charset is
+                    // one a written step sets.
+                    exchange.getProperties().keySet().removeIf(WrittenGuard::camelName);
+                    exchange.removeProperty(org.apache.camel.ExchangePropertyKey.CHARSET_NAME);
+                    return super.process(exchange, callback);
+                }
+            };
 
     // An option's #name, or #bean:name, of one of the document's beans, to
     // the name its bean is bound under.
