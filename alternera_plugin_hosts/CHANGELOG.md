@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.4 (2026-12-18)
+
+No changes of its own: released with `alternera_plugin_camel` 0.9.4,
+which fixes its host's guard for written routes.
+
 ## 0.9.3 (2026-12-10)
 
 Hosts come from the installation's settings file.

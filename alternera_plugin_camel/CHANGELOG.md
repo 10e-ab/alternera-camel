@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.4 (2026-12-18)
 
 Security fixes in the Camel host's guard for written routes
 (`host_runtime`). A host that takes written routes must be rebuilt

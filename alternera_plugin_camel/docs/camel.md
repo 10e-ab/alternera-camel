@@ -3,7 +3,7 @@ title: Camel
 section: Pipeline plugins
 order: 30
 summary: Call a Camel route on a plugin host the proxy runs, one of the host's or one written in the step.
-verified: "0.9.3"
+verified: "0.9.4"
 ---
 
 A **Camel** step on the [**Pipelines**](app:/pipelines) page calls an
