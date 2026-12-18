@@ -3,7 +3,7 @@ title: Camel
 section: Pipeline plugins
 order: 30
 summary: Call a Camel route on a plugin host the proxy runs, one of the host's or one written in the step.
-verified: "0.9.2"
+verified: "0.9.3"
 ---
 
 A **Camel** step on the [**Pipelines**](app:/pipelines) page calls an
@@ -90,8 +90,20 @@ gives a value with `?`, `&` or `#`, or one of them encoded (`%3F`,
 `%26`, `%23`), which would add a setting to the address, or with `{{` or
 `}}`, which Camel would fill in as a property. Steps that run code (a processor, a bean call, a script)
 are refused, and so is a simple expression that reads the host's
-properties or environment or calls a method. A routes document holds at
+properties or environment or calls a method. `${…}` belongs to simple
+expressions, log messages and addresses: a `jsonpath` holds none, and the
+name a `setHeader`, `setProperty` or `setVariable` sets is a plain name
+(letters, digits, `_`, `.` and `-`), not one of Camel's own (`Camel…`).
+A header is not one of the host's own (`Alternera…`) either; the
+`AlterneraError…` exchange properties are still a route's to set.
+A log's message is always in simple. A routes document holds at
 most 64 KB, or less if the host's rules say so.
+
+When a document calls one of the host's own routes, the headers named
+`Camel…` or `Alternera…` and the exchange properties named `Camel…` are
+taken off the message first, so the host's route runs as the installation
+wrote it. They stay off after the call: read such a header
+(`CamelHttpResponseCode`, say) before it.
 
 ### Variables and secrets
 
@@ -101,6 +113,14 @@ written route. A secret's value is taken out of what comes back: the
 trace, an error message, the answer's headers and the host's log show the
 reference instead (a secret shorter than 4 characters is left as it is:
 it would mask too much). The answer's body is left as the route made it.
+
+A value is text, never part of the route: a variable or secret a route
+reads may not hold `${` or `{{`, nor make one with the text or value
+beside it (a value `$` written just before `{…}`), and in an address it may not be a
+`#connection` reference or bring settings of its own with `?` or `&`.
+Wrap a secret with such characters in `RAW(…)`:
+`password=RAW({{secret.ERP_PASSWORD}})`. The check and the run refuse a
+document whose values break this, naming the variable, not its value.
 
 ### Connections a document defines
 

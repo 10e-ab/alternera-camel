@@ -114,14 +114,24 @@ written_routes: %{
 ```
 
 Anything else is refused: beans, other steps than the plain EIPs, code
-languages, `${properties:…}`, `${env:…}`, method calls in simple, and
+languages, `${properties:…}`, `${env:…}`, method calls in simple, `${…}`
+where the guard reads no simple (a jsonpath, a header's name, a log in
+another language), a `{{NAME}}` value that holds `${` or `{{` or changes
+what a URI names, a `setHeader` of a `Camel…` name, and
 `{{…}}` placeholders, which would read this host's own properties, and an
 endpoint whose component would fill an option it leaves out with a bean
 the rules do not list (camel-sql autowires the host's one data source:
 name it, `dataSource=#erp`). A
 written route runs with the credentials of what it calls: with `sql` and
-`erp` it runs any statement the `erp` login allows. The full list is in
+`erp` it runs any statement the `erp` login allows. A route in `calls`
+runs as written here: the `Camel…` headers are taken off the message
+before a written route's call of it. The full list is in
 the Camel plugin's internals chapter.
+
+The guard is the only thing between a tenant's route and this JVM, and a
+route that got past it would read what the host's OS user reads. Run a
+host that takes written routes as a user of its own, with no more in its
+environment and properties than its routes need.
 
 A native image takes written routes too, within what it holds: the
 components it was built with, and for `bean_types` only the types it has

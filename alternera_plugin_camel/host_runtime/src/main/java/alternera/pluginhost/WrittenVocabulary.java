@@ -58,8 +58,9 @@ final class WrittenVocabulary {
     // Keys the guard refuses, by type: never offered.
     private static final Map<String, Set<String>> REFUSED_KEYS = Map.of(
             "SplitDefinition", Set.of("aggregationStrategy", "aggregationStrategyMethodName",
-                    "aggregationStrategyMethodAllowNull", "executorService", "onPrepare", "parallelAggregate"),
-            "LogDefinition", Set.of("logger"));
+                    "aggregationStrategyMethodAllowNull", "executorService", "onPrepare", "parallelAggregate",
+                    "resumeStrategy", "watermarkKey", "watermarkExpression"),
+            "LogDefinition", Set.of("logger", "logLanguage"));
 
     private static final List<Map<String, Object>> SIMPLE = List.of(
             token("body", false, "The message body."),

@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+Security fixes in the Camel host's guard for written routes
+(`host_runtime`). A host that takes written routes must be rebuilt
+(`build_hosts.sh`).
+
+- Simple could be evaluated where the guard did not read it. Refused now:
+  `${` in an expression that is neither simple nor a constant (a
+  `jsonpath` path, which camel-jsonpath evaluates as simple first; the
+  guard also turns `allowSimple` off on the definition), a name of
+  `setHeader`, `setProperty` or `setVariable` that is not a plain name,
+  a log's `logLanguage`, a split's `resumeStrategy`, `watermarkKey` and
+  `watermarkExpression`, and a variable's `global:` or `route:` store.
+- A `{{NAME}}` value was checked nowhere, and Camel fills it in before it
+  parses the expression or URI. Refused now: a value a route reads that
+  holds `${`, `$simple{` or `{{`, or that makes one with the text or
+  value beside it once filled in (`$` before `{env:X}`), and a URI that
+  with its values filled in names another bean or has other options than
+  the text.
+- `tokenize` evaluates its `token`, `endToken` and `groupDelimiter` as
+  simple. On a host whose `languages` list a language besides the
+  guard's own, `${` is refused in every text option of its expressions.
+- A written route could hand a host route in `calls` one of Camel's
+  control headers (`CamelSqlQuery`, `CamelHttpUri`, `CamelFileName`).
+  `setHeader` and `setProperty` of a `Camel…` or `org.apache.camel.…`
+  name are refused, and so is a `setHeader` of an `Alternera…` name. The
+  call of a host route takes those headers, and the `Camel…` exchange
+  properties, off the message first.
+- An endpoint's autowired option counts as set only when Camel reads it
+  as an option, not when its name appears inside another option's
+  `RAW(…)`.
+
 ## 0.9.3 (2026-12-10)
 
 - `installation_schema/0`: the Camel hosts as the installation's settings

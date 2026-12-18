@@ -36,6 +36,8 @@ import org.apache.camel.model.TransformDefinition;
 import org.apache.camel.model.TryDefinition;
 import org.apache.camel.model.WhenDefinition;
 import org.apache.camel.model.language.ExpressionDefinition;
+import org.apache.camel.model.language.JsonPathExpression;
+import org.apache.camel.model.language.SingleInputTypedExpressionDefinition;
 import org.apache.camel.model.language.TypedExpressionDefinition;
 import org.apache.camel.spi.PropertyConfigurerGetter;
 import org.snakeyaml.engine.v2.api.LoadSettings;
@@ -64,10 +66,22 @@ import org.snakeyaml.engine.v2.exceptions.YamlEngineException;
  *   <li><b>Placeholders</b>, over the whole text: {@code {{NAME}}} and
  *       {@code {{secret.NAME}}} whose key is in the definition's values, and
  *       nothing else, since Camel would read any other key from the host
- *       (its properties file, {@code env:}, {@code sys:}).
+ *       (its properties file, {@code env:}, {@code sys:}). Camel fills a
+ *       value in before it parses the expression or URI it is in, so a
+ *       value the routes read holds no <code>${</code>, <code>$simple{</code> or
+ *       <code>{{</code> ({@link #values}), and a URI is checked again
+ *       with its values filled in ({@link #filled}).
  *   <li><b>Steps</b>: the EIPs in {@link #STEPS} only; a split without an
- *       aggregation strategy, executor or onPrepare; a log without a logger
- *       bean; {@code convertBodyTo} to {@link #CONVERT_TYPES} only.
+ *       aggregation strategy, executor, onPrepare, resume strategy or
+ *       watermark; a log without a logger bean, in simple; {@code
+ *       convertBodyTo} to {@link #CONVERT_TYPES} only.
+ *   <li><b>Names</b>: the header, exchange property or variable a step
+ *       sets or reads by name is a plain name ({@link #PLAIN_NAME}): Camel
+ *       evaluates a name that holds <code>${…}</code> as simple, and a
+ *       variable's {@code global:} or {@code route:} prefix names a store
+ *       all exchanges share. A header or exchange property a step sets is
+ *       not one of Camel's own ({@link #camelName}), which its components
+ *       read before a route's settings.
  *   <li><b>Endpoints</b>: a {@code from} at {@code direct:<name>}; every
  *       {@code to}/{@code toD} scheme literal and listed; a {@code direct:}
  *       target in the document or among the listed disk routes (and
@@ -75,7 +89,9 @@ import org.snakeyaml.engine.v2.exceptions.YamlEngineException;
  *       the listed disk beans, and no {@code #class:}, {@code #type:} or
  *       other {@code #…:} reference.
  *   <li><b>Languages</b>: listed, and no result type outside {@code
- *       java.lang}.
+ *       java.lang}; no <code>${</code> in an expression that is neither
+ *       simple nor a constant (camel-jsonpath evaluates a path that holds
+ *       one as simple first, which is also turned off on the definition).
  *   <li><b>Simple</b>: every {@code ${…}} in an expression, a log message
  *       or a URI one of {@link #SIMPLE}: the body and its indexes, a header,
  *       property or variable by name, and a few functions that read nothing
@@ -277,6 +293,15 @@ final class WrittenGuard {
     // A route's name and an id the proxy may write: the direct name a step
     // names as its entry.
     static final Pattern NAME = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}");
+    /**
+     * A header's, exchange property's or variable's name as a written route
+     * may write it: no <code>${</code>, no placeholder, no {@code store:}
+     * prefix.
+     */
+    static final Pattern PLAIN_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_.-]{0,127}");
+    // What a jsonpath (and its like) reads instead of the body.
+    private static final Pattern SOURCE = Pattern.compile(
+            "(?:(?:header|property|exchangeProperty|variable):)?" + PLAIN_NAME.pattern());
     /** A {@code {{…}}} placeholder, its key in group 1. */
     static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{(.*?)}}");
     private static final Pattern PLACEHOLDER_KEY = Pattern.compile("(?:secret\\.)?[A-Z0-9_]+");
@@ -314,7 +339,9 @@ final class WrittenGuard {
     static Parsed text(String text, Map<String, String> values, Rules rules) throws Refused {
         size(text, rules);
         placeholders(text, values);
-        return structure(text);
+        Parsed parsed = structure(text);
+        values(parsed.routes(), values);
+        return parsed;
     }
 
     /**
@@ -360,6 +387,71 @@ final class WrittenGuard {
                         + "a written route reads {{NAME}} and {{secret.NAME}} only", at.line, at.column);
             }
         }
+    }
+
+    /**
+     * The values the routes read (a bean's properties are not Camel's to
+     * fill in, {@link WrittenBeans} does): none holds <code>${</code>,
+     * <code>$simple{</code> or <code>{{</code>. Camel fills a {@code {{NAME}}} in
+     * before it parses the expression, log message, name or URI it is in,
+     * so a value with <code>${…}</code> would be simple the checks never
+     * read, and Camel fills in a value's own <code>{{…}}</code> in turn,
+     * from the host's properties, {@code env:} and {@code sys:}. {@code
+     * routes} is {@link Parsed#routes}. The refusal names the placeholder,
+     * never the value.
+     */
+    static void values(String routes, Map<String, String> values) throws Refused {
+        Matcher m = PLACEHOLDER.matcher(routes);
+        StringBuilder filled = new StringBuilder(routes.length());
+        List<Span> spans = new ArrayList<>();
+        int last = 0;
+        while (m.find()) {
+            String value = values.get(m.group(1));
+            if (value == null) continue;
+            if (MARKERS.stream().anyMatch(value::contains)) {
+                Position at = position(routes, m.start());
+                throw new Refused("the value of {{" + m.group(1) + "}} holds ${ or {{, which Camel would "
+                        + "evaluate where a route reads it; a variable or secret a written route reads holds "
+                        + "neither", at.line, at.column);
+            }
+            filled.append(routes, last, m.start());
+            int start = filled.length();
+            filled.append(value);
+            spans.add(new Span(start, filled.length(), m.start(), m.group(1)));
+            last = m.end();
+        }
+        filled.append(routes, last, routes.length());
+        // No value holds a marker, but one may make one with the text or
+        // value beside it: "$" before "{env:X}" is ${env:X} once filled in.
+        for (String marker : MARKERS) {
+            for (int i = filled.indexOf(marker); i >= 0; i = filled.indexOf(marker, i + 1)) {
+                int end = i + marker.length();
+                for (Span span : spans) {
+                    boolean touches = span.start() == span.end()
+                            ? i < span.start() && span.start() < end
+                            : i < span.end() && span.start() < end;
+                    if (touches) {
+                        Position at = position(routes, span.offset());
+                        throw new Refused("with the value of {{" + span.name() + "}} filled in, the text beside it "
+                                + "makes " + marker + "…, which Camel would evaluate; a value and the text around "
+                                + "it make neither ${ nor {{", at.line, at.column);
+                    }
+                }
+            }
+        }
+    }
+
+    private static final List<String> MARKERS = List.of("${", "$simple{", "{{");
+
+    // A value's place in the filled-in text, and its placeholder's in the routes.
+    private record Span(int start, int end, int offset, String name) {}
+
+    // `text` with each {{NAME}} that has a value replaced by it.
+    private static String fill(String text, Map<String, String> values) {
+        return PLACEHOLDER.matcher(text).replaceAll(r -> {
+            String value = values.get(r.group(1));
+            return Matcher.quoteReplacement(value == null ? r.group() : value);
+        });
     }
 
     private record Position(int line, int column) {}
@@ -543,8 +635,14 @@ final class WrittenGuard {
      * refuses with the first problem ({@link #modelFindings} lists them all).
      */
     static List<String> model(List<RouteDefinition> routes, Rules rules) throws Refused {
+        return model(routes, rules, Map.of());
+    }
+
+    /** {@link #model(List, Rules)}, each URI checked again with {@code values} filled in. */
+    static List<String> model(List<RouteDefinition> routes, Rules rules, Map<String, String> values)
+            throws Refused {
         List<Refused> found = new ArrayList<>();
-        List<String> names = modelFindings(routes, rules, found);
+        List<String> names = modelFindings(routes, rules, values, found);
         if (!found.isEmpty()) throw found.get(0);
         return names;
     }
@@ -555,6 +653,12 @@ final class WrittenGuard {
      * Returns the direct names of the routes that start at one.
      */
     static List<String> modelFindings(List<RouteDefinition> routes, Rules rules, List<Refused> found) {
+        return modelFindings(routes, rules, Map.of(), found);
+    }
+
+    /** {@link #modelFindings(List, Rules, List)}, each URI checked again with {@code values} filled in. */
+    static List<String> modelFindings(List<RouteDefinition> routes, Rules rules, Map<String, String> values,
+            List<Refused> found) {
         List<String> names = new ArrayList<>();
         for (RouteDefinition route : routes) {
             String uri = route.getInput() == null ? null : route.getInput().getEndpointUri();
@@ -570,7 +674,7 @@ final class WrittenGuard {
                 names.add(name);
             }
         }
-        for (RouteDefinition route : routes) walk(label(route), route.getOutputs(), names, rules, found);
+        for (RouteDefinition route : routes) walk(label(route), route.getOutputs(), names, rules, values, found);
         return names;
     }
 
@@ -597,11 +701,11 @@ final class WrittenGuard {
     }
 
     private static void walk(String route, List<ProcessorDefinition<?>> nodes, List<String> names, Rules rules,
-            List<Refused> found) {
+            Map<String, String> values, List<Refused> found) {
         if (nodes == null) return;
         for (ProcessorDefinition<?> node : nodes) {
             try {
-                step(route, node, names, rules, found);
+                step(route, node, names, rules, values, found);
             } catch (Refused refused) {
                 found.add(at(refused, lineOf(node)));
             }
@@ -609,23 +713,60 @@ final class WrittenGuard {
     }
 
     private static void step(String route, ProcessorDefinition<?> node, List<String> names, Rules rules,
-            List<Refused> found) throws Refused {
+            Map<String, String> values, List<Refused> found) throws Refused {
         String where = "route " + route + ", " + node.getShortName();
         if (!STEPS.contains(node.getClass())) {
             throw new Refused(where + ": the step " + node.getShortName()
                     + " is not allowed in a written route");
         }
         if (node instanceof ExpressionNode expression) expression(where, expression.getExpression(), rules);
-        if (node instanceof ToDefinition to) endpoint(where, to.getUri(), false, names, rules);
-        if (node instanceof ToDynamicDefinition to) endpoint(where, to.getUri(), true, names, rules);
+        if (node instanceof ToDefinition to) {
+            endpoint(where, to.getUri(), false, names, rules, values);
+            name(where, "variableSend", to.getVariableSend(), false);
+            name(where, "variableReceive", to.getVariableReceive(), false);
+        }
+        if (node instanceof ToDynamicDefinition to) {
+            endpoint(where, to.getUri(), true, names, rules, values);
+            name(where, "variableSend", to.getVariableSend(), false);
+            name(where, "variableReceive", to.getVariableReceive(), false);
+        }
+        // Camel's reifiers evaluate a name that holds ${…} as simple, and
+        // its components read their own headers before a route's settings.
+        if (node instanceof SetHeaderDefinition set) {
+            String header = required(where, set.getName());
+            name(where, "the header's name", header, true);
+            // The host's names too: an answer leaves them out, and a call
+            // of a host route takes them off (CamelRuntime.controlName).
+            if (CamelRuntime.controlName(header)) {
+                throw new Refused(where + ": " + header + " is a name of the host's own, which a written route "
+                        + "may not set as a header: an answer leaves it out, and a call of a host route takes it off");
+            }
+        }
+        if (node instanceof SetPropertyDefinition set) {
+            name(where, "the exchange property's name", required(where, set.getName()), true);
+        }
+        if (node instanceof SetVariableDefinition set) {
+            name(where, "the variable's name", required(where, set.getName()), false);
+        }
+        if (node instanceof FilterDefinition filter) {
+            name(where, "statusPropertyName", filter.getStatusPropertyName(), true);
+        }
         if (node instanceof LogDefinition log) {
             if (log.getLogger() != null) throw new Refused(where + ": a log step names no logger bean");
+            // logLanguage names the language of the message: any the host
+            // has, listed or not, the bean language among them.
+            if (log.getLogLanguage() != null && !log.getLogLanguage().equals("simple")) {
+                throw new Refused(where + ": a log's message is in simple; it names no logLanguage");
+            }
             simple(where, log.getMessage());
         }
+        // A watermark's expression is simple, its resume strategy a bean.
         if (node instanceof SplitDefinition split
                 && (split.getAggregationStrategy() != null || split.getExecutorService() != null
-                        || split.getOnPrepare() != null)) {
-            throw new Refused(where + ": a split names no aggregation strategy, executor or onPrepare");
+                        || split.getOnPrepare() != null || split.getResumeStrategy() != null
+                        || split.getWatermarkKey() != null || split.getWatermarkExpression() != null)) {
+            throw new Refused(where + ": a split names no aggregation strategy, executor, onPrepare, "
+                    + "resume strategy or watermark");
         }
         if (node instanceof ConvertBodyDefinition convert && !CONVERT_TYPES.contains(convert.getType())) {
             throw new Refused(where + ": convertBodyTo converts to " + String.join(", ",
@@ -639,15 +780,52 @@ final class WrittenGuard {
             for (WhenDefinition when : choice.getWhenClauses()) {
                 try {
                     expression(where + " when", when.getExpression(), rules);
-                    walk(route, when.getOutputs(), names, rules, found);
+                    walk(route, when.getOutputs(), names, rules, values, found);
                 } catch (Refused refused) {
                     found.add(at(refused, lineOf(when)));
                 }
             }
-            if (choice.getOtherwise() != null) walk(route, choice.getOtherwise().getOutputs(), names, rules, found);
+            if (choice.getOtherwise() != null) {
+                walk(route, choice.getOtherwise().getOutputs(), names, rules, values, found);
+            }
         } else {
-            walk(route, node.getOutputs(), names, rules, found);
+            walk(route, node.getOutputs(), names, rules, values, found);
         }
+    }
+
+    private static String required(String where, String name) throws Refused {
+        if (name == null || name.isEmpty()) throw new Refused(where + ": no name");
+        return name;
+    }
+
+    /**
+     * A name a step sets or reads ({@link #PLAIN_NAME}); null, an option
+     * left out, passes. With {@code set}, a header or exchange property a
+     * step sets: not one of Camel's own ({@link #camelName}).
+     */
+    private static void name(String where, String what, String name, boolean set) throws Refused {
+        if (name == null) return;
+        if (!PLAIN_NAME.matcher(name).matches()) {
+            throw new Refused(where + ": " + what + " is a plain name: letters, digits, _ . and -, starting "
+                    + "with a letter or _, with no ${…}, {{…}} or prefix (" + RouteOutcome.cut(name, 60) + ")");
+        }
+        if (set && camelName(name)) {
+            throw new Refused(where + ": " + name + " is a name of Camel's own, which a written route may "
+                    + "not set: its components read their Camel… headers before a route's settings");
+        }
+    }
+
+    /**
+     * {@code Camel…} or {@code org.apache.camel.…}, in any case: a header a
+     * component reads before its endpoint's settings ({@code CamelSqlQuery},
+     * {@code CamelHttpUri}, {@code CamelFileName}), or Camel's own state
+     * among the exchange properties. {@link CamelRuntime#controlName}
+     * without the host's {@code Alternera…} names, which a route sets to
+     * fail on purpose ({@link RouteOutcome}).
+     */
+    static boolean camelName(String name) {
+        String lower = name.toLowerCase(java.util.Locale.ROOT);
+        return lower.startsWith("camel") || lower.startsWith("org.apache.camel.");
     }
 
     private static void expression(String where, ExpressionDefinition expression, Rules rules) throws Refused {
@@ -661,7 +839,130 @@ final class WrittenGuard {
         if (type != null && !type.matches("(?:java\\.lang\\.)?[A-Z][A-Za-z]*")) {
             throw new Refused(where + ": a result type is a java.lang type, not " + type);
         }
-        if (language.equals("simple")) simple(where, expression.getExpression());
+        String text = expression.getExpression();
+        switch (language) {
+            case "simple" -> simple(where, text);
+            // Text as it is, never evaluated.
+            case "constant" -> { }
+            case "header", "exchangeProperty", "variable" -> name(where, "the " + language + " it reads", text, false);
+            // Any other language may evaluate simple inside its own text,
+            // as camel-jsonpath does with a path that holds ${…}, or in
+            // another of its options, as tokenize does with its token,
+            // endToken and groupDelimiter: none of them holds ${.
+            default -> {
+                for (Map.Entry<String, String> option : options(expression).entrySet()) {
+                    if (option.getValue().contains("${")) {
+                        String what = option.getKey().equals("expression") ? "" : " (its " + option.getKey() + ")";
+                        throw new Refused(where + ": ${…} is simple's; a " + language + " expression holds none"
+                                + what);
+                    }
+                }
+            }
+        }
+        if (expression instanceof SingleInputTypedExpressionDefinition input && input.getSource() != null
+                && !SOURCE.matcher(input.getSource()).matches()) {
+            throw new Refused(where + ": source is header:<name>, exchangeProperty:<name> or variable:<name>, "
+                    + "the name a plain one");
+        }
+        // Off on the definition too, so the engine evaluates no simple
+        // even in a path the check above would have let through.
+        if (expression instanceof JsonPathExpression path) path.setAllowSimple("false");
+    }
+
+    /**
+     * Every text option of an expression, by name: its {@code expression}
+     * and each other {@code get…} of its class that returns a String
+     * ({@code token}, {@code endToken}, {@code groupDelimiter} on a
+     * tokenize), so a language's option is checked without a list of its
+     * own here.
+     */
+    static Map<String, String> options(ExpressionDefinition expression) {
+        Map<String, String> options = new java.util.TreeMap<>();
+        for (java.lang.reflect.Method method : expression.getClass().getMethods()) {
+            String name = method.getName();
+            if (!name.startsWith("get") || name.equals("getLabel") || method.getParameterCount() != 0
+                    || method.getReturnType() != String.class
+                    || java.lang.reflect.Modifier.isStatic(method.getModifiers())) {
+                continue;
+            }
+            Object value;
+            try {
+                value = method.invoke(expression);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("reading " + name + " of " + expression.getClass().getName(), e);
+            }
+            if (value instanceof String text) {
+                options.put(Character.toLowerCase(name.charAt(3)) + name.substring(4), text);
+            }
+        }
+        return options;
+    }
+
+    /** {@link #endpoint(String, String, boolean, List, Rules)}, and the URI again with {@code values} filled in. */
+    static void endpoint(String where, String uri, boolean dynamic, List<String> names, Rules rules,
+            Map<String, String> values) throws Refused {
+        endpoint(where, uri, dynamic, names, rules);
+        filled(where, uri, values);
+    }
+
+    /**
+     * A URI as Camel reads it, its {@code {{NAME}}} values filled in: the
+     * checks of {@link #endpoint} read the text as written, where a value
+     * is still a placeholder. Filled in, the URI names the beans the text
+     * names and no other (a value that is {@code #name}, encoded or inside
+     * {@code RAW(…)} too), and has the options the text has: a value brings
+     * none of its own with {@code &}, takes none out of Camel's sight inside
+     * a {@code RAW(} it opens, and holds no {@code ?} before the text's own.
+     * A URI the text gives no options may take them from a value ({@code
+     * http:{{URL}}}). The refusal quotes no value.
+     */
+    static void filled(String where, String uri, Map<String, String> values) throws Refused {
+        if (uri == null || values.isEmpty() || !PLACEHOLDER.matcher(uri).find()) return;
+        String filled = fill(uri, values);
+        Refused refused = new Refused(where + ": with its {{…}} values filled in, the uri names a bean or has "
+                + "options it does not have as written; a value a uri reads is no #bean reference and holds "
+                + "no ? or & that Camel would read as the uri's own (wrap a secret in RAW(…))");
+        if (!beanOptions(filled).equals(beanOptions(uri))) throw refused;
+        try {
+            decodedBeans(where, filled);
+        } catch (Refused e) {
+            throw refused;
+        }
+        int question = uri.indexOf('?');
+        if (question < 0) return;
+        if (fill(uri.substring(0, question), values).indexOf('?') >= 0) throw refused;
+        Map<String, Integer> written = optionCounts(PLACEHOLDER.matcher(uri).replaceAll("x"));
+        if (written == null || !written.equals(optionCounts(filled))) throw refused;
+    }
+
+    // The #references of a URI's options, as written, in order.
+    private static List<String> beanOptions(String uri) {
+        List<String> out = new ArrayList<>();
+        Matcher bean = BEAN_OPTION.matcher(uri);
+        while (bean.find()) out.add(bean.group(1));
+        return out;
+    }
+
+    /**
+     * The options Camel reads from {@code uri}, each name (lower case) to
+     * how many times it is given; empty without a {@code ?}, null when
+     * Camel cannot read them.
+     */
+    static Map<String, Integer> optionCounts(String uri) {
+        Map<String, Integer> counts = new java.util.TreeMap<>();
+        int question = uri.indexOf('?');
+        if (question < 0) return counts;
+        try {
+            Map<String, Object> options =
+                    org.apache.camel.util.URISupport.parseQuery(uri.substring(question + 1), true, true);
+            for (Map.Entry<String, Object> option : options.entrySet()) {
+                counts.merge(option.getKey().toLowerCase(java.util.Locale.ROOT),
+                        option.getValue() instanceof List<?> list ? list.size() : 1, Integer::sum);
+            }
+            return counts;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     static void endpoint(String where, String uri, boolean dynamic, List<String> names, Rules rules)
@@ -802,9 +1103,11 @@ final class WrittenGuard {
             if (!(component.getComponentPropertyConfigurer() instanceof PropertyConfigurerGetter getter)) continue;
             String[] autowired = getter.getAutowiredNames();
             if (autowired == null) continue;
+            // The options as Camel reads them: one inside another's RAW(…)
+            // is text, not an option. Unreadable ones set nothing.
+            Map<String, Integer> set = optionCounts(endpoint.uri());
             for (String option : autowired) {
-                if (Pattern.compile("[?&]" + Pattern.quote(option) + "=", Pattern.CASE_INSENSITIVE)
-                        .matcher(endpoint.uri()).find()) continue;
+                if (set != null && set.containsKey(option.toLowerCase(java.util.Locale.ROOT))) continue;
                 Object value = getter.getOptionValue(component, option, true);
                 if (value != null && !listed.contains(value)) {
                     found.add(new Refused(endpoint.where() + ": the " + name + " component's " + option
