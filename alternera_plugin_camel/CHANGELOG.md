@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.5 (unreleased)
+## 0.9.5 (2026-12-20)
 
 A Camel host's JVM starts from an allowlist of the proxy's environment
 (`alternera_plugin_hosts` 0.9.5): an entry lists any further variable it

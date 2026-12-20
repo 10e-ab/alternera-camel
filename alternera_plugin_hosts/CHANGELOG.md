@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.5 (unreleased)
+## 0.9.5 (2026-12-20)
 
 A host's process starts from an allowlist of the node's environment, not
 from all of it less the proxy's own secrets.
