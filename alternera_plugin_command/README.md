@@ -33,6 +33,12 @@ before its hello, never in its environment: a wrapper around a program
 configured by its environment reads the frame and sets its child's
 environment itself.
 
+The program starts with little of the proxy's environment: `PATH`,
+`HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `LC_ALL`,
+`LC_CTYPE`, `TZ` and `JAVA_HOME`, then the entry's `env` and
+`secret_env`. A variable of the proxy's that it also needs is listed in
+the entry's `inherit_env` (`inherit_env: [DRIVER_HOME]`).
+
 The package's application starts a `PluginHosts.Supervisor` for the
 Command kind. The step editor is `Plugins.Command.Editor`. `test/` here
 checks the contract with the SDK's kit; the proxy's

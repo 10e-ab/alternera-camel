@@ -107,11 +107,17 @@ database that could not be read (`:unreadable`) from a name that is not
 defined. The values go in a `variables` frame (type 13, JSON
 `{"values": {...}}`, id 0, not answered) ahead of the hello, never in the
 environment or the arguments, which the node's other processes of the same
-user may read and children inherit. The host process itself is started
-without the proxy's own secrets: `Provisional.ChildEnv.without_proxy_secrets/1`
-unsets the vault keys, the database URLs, the session and signing secrets,
-the release cookie and the assistant's keys in its environment, and
-leaves every other variable. A name that is not defined, is of the
+user may read and children inherit. The host process itself starts from
+an allowlist of the node's environment (`Host.child_env/3`, through
+`Provisional.ChildEnv.only/2`): it keeps `PATH`, `HOME`, `USER`,
+`LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ` and
+`JAVA_HOME` (`Host.inherited_env/0`) and the names its entry lists in
+`inherit_env`, and every other variable is unset; the entry's `env` and
+`secret_env` come after and win. Outside dev a `secret_env` value is an
+`${env:NAME}` reference, so the node's environment holds every host's
+credentials under names the operator chose: a denylist of the proxy's own
+secrets, as the host had before 0.9.5, left each tenant's host holding the
+others', and any cloud credential of the deployment. A name that is not defined, is of the
 other kind, or a secret that does not decrypt, is logged with the
 variable's name and counts as a failed start: the Host's backoff tries
 again (<<plugin-hosts-supervision>>), and a later change of the tenant's

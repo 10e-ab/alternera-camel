@@ -162,6 +162,7 @@ defmodule Alternera.Plugins.Command do
       args: Map.get(entry, :args, []),
       cd: Map.get(entry, :cd),
       env: PluginHosts.host_env(entry),
+      inherit_env: PluginHosts.inherit_env(entry),
       log_path:
         Map.get_lazy(entry, :log_path, fn -> PluginHosts.default_log_path(__MODULE__, entry) end)
     }

@@ -346,6 +346,15 @@ defmodule Alternera.PluginHosts do
             "and outside dev written as references (${env:NAME}, ${file:/path})."
       },
       %{
+        key: "inherit_env",
+        type: :list,
+        required: false,
+        item: :string,
+        description:
+          "Environment variables of the proxy each member keeps, beyond PATH, HOME, USER, " <>
+            "LOGNAME, SHELL, TMPDIR, LANG, LC_ALL, LC_CTYPE, TZ and JAVA_HOME: every other one is unset."
+      },
+      %{
         key: "name",
         type: :string,
         required: true,
@@ -476,6 +485,10 @@ defmodule Alternera.PluginHosts do
 
       not env_values?(Map.get(entry, :secret_env, [])) ->
         "`secret_env` holds a value that is not text, a number or a boolean"
+
+      not env_names?(Map.get(entry, :inherit_env, [])) ->
+        "`inherit_env` #{inspect(entry.inherit_env)} is not a list of environment " <>
+          "variable names: letters, digits and `_`, not starting with a digit"
 
       not variables?(Map.get(entry, :variables, [])) ->
         "`variables` #{inspect(entry.variables)} is not a list of tenant variables as a " <>
@@ -1246,6 +1259,21 @@ defmodule Alternera.PluginHosts do
     |> Enum.reject(fn {name, _value} -> MapSet.member?(names, name) end)
     |> Kernel.++(secret)
   end
+
+  @doc """
+  The variables of the proxy's environment an entry's members keep beyond
+  `PluginHosts.Host.inherited_env/0` (its `inherit_env`), none when it
+  lists none.
+  """
+  @spec inherit_env(map()) :: [String.t()]
+  def inherit_env(entry), do: entry |> Map.get(:inherit_env, []) |> Enum.map(&to_string/1)
+
+  defp env_names?(names) when is_list(names),
+    do: Enum.all?(names, &((is_binary(&1) or is_atom(&1)) and env_name?(to_string(&1))))
+
+  defp env_names?(_other), do: false
+
+  defp env_name?(name), do: Regex.match?(~r/#{@env_name}/, name)
 
   defp env_pairs(env), do: Enum.map(env, fn {name, value} -> {to_string(name), value} end)
 

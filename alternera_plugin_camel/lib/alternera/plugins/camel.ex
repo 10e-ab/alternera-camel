@@ -331,6 +331,7 @@ defmodule Alternera.Plugins.Camel do
       :log_path
     ])
     |> Map.put(:env, PluginHosts.host_env(entry))
+    |> Map.put(:inherit_env, PluginHosts.inherit_env(entry))
     |> put_written_routes(entry)
     |> put_max_frame(entry)
     |> Map.put(:watch, Map.get(entry, :reload) == :watch)
