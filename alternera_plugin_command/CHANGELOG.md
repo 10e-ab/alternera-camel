@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.5 (unreleased)
+
+A command host's program starts from an allowlist of the proxy's
+environment (`alternera_plugin_hosts` 0.9.5): an entry lists any further
+variable its program reads in `inherit_env`, which `host_spec/1` passes on.
+
 ## 0.9.4 (2026-12-18)
 
 No changes of its own: released with `alternera_plugin_camel` 0.9.4,

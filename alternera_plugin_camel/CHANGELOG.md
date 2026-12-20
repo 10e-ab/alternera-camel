@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.5 (unreleased)
+
+A Camel host's JVM starts from an allowlist of the proxy's environment
+(`alternera_plugin_hosts` 0.9.5): an entry lists any further variable it
+needs in `inherit_env`, which `host_spec/1` passes on.
+
 ## 0.9.4 (2026-12-18)
 
 Security fixes in the Camel host's guard for written routes

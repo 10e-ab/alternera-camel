@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.9.5 (unreleased)
+
+A host's process starts from an allowlist of the node's environment, not
+from all of it less the proxy's own secrets.
+
+- `Host.child_env/3`: a member keeps `PATH`, `HOME`, `USER`, `LOGNAME`,
+  `SHELL`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ` and `JAVA_HOME`
+  (`Host.inherited_env/0`), and every other variable of the node is unset.
+  Outside dev a `secret_env` value is an `${env:NAME}` reference, so before
+  this each tenant's host held every other host's credentials, and any
+  cloud credential the deployment set.
+- `inherit_env`, a field every host takes: the names of further variables
+  its members keep (a driver's own settings, `JAVA_TOOL_OPTIONS`).
+  `problem/1` refuses one that is not a variable's name;
+  `inherit_env/1` reads it.
+- **Upgrading:** a host that relied on a variable of the node beyond the
+  allowlist, and not in its `env` or `secret_env`, lists it in
+  `inherit_env`.
+
 ## 0.9.4 (2026-12-18)
 
 No changes of its own: released with `alternera_plugin_camel` 0.9.4,

@@ -185,8 +185,12 @@ defmodule Alternera.PluginHosts.Host do
           required(:log_path) => String.t(),
           optional(:cd) => String.t(),
           optional(:env) => [{String.t(), String.t()}],
+          optional(:inherit_env) => [String.t()],
           optional(:variables) => {module(), atom(), [term()]}
         }
+
+  # What every member keeps of the node's environment (`child_env/3`).
+  @inherited ~w(PATH HOME USER LOGNAME SHELL TMPDIR LANG LC_ALL LC_CTYPE TZ JAVA_HOME)
 
   ## API
 
@@ -1016,6 +1020,25 @@ defmodule Alternera.PluginHosts.Host do
 
   defp mint_tls(_spec), do: nil
 
+  @doc """
+  The environment of a member, in the shape `Port.open/2`'s `:env` takes:
+  every variable of the node (`inherited`) is unset but those in
+  `inherited_env/0` and the spec's `:inherit_env`, and `set` comes after
+  and wins. A member never holds what the node holds for the proxy or for
+  another host (an `${env:NAME}` secret of another tenant's entry, a
+  cloud credential) unless its entry names it.
+  """
+  @spec child_env(spec(), [{String.t(), String.t()}], %{String.t() => String.t()}) ::
+          ChildEnv.port_env()
+  def child_env(spec, set, inherited \\ System.get_env()) do
+    ChildEnv.only(@inherited ++ Map.get(spec, :inherit_env, []), inherited) ++
+      Enum.map(set, fn {k, v} -> {to_charlist(k), to_charlist(v)} end)
+  end
+
+  @doc "The variables every member keeps of the node's environment."
+  @spec inherited_env() :: [String.t()]
+  def inherited_env, do: @inherited
+
   defp open_port(spec, token, tls) do
     # Expanded here: the shell opens it after `cd`, in the host's directory.
     log_path = Path.expand(Map.fetch!(spec, :log_path))
@@ -1037,11 +1060,7 @@ defmodule Alternera.PluginHosts.Host do
             ~s(exec "$0" "$@" >>"$ALTERNERA_HOST_LOG" 2>&1),
             spec.executable | spec.args
           ],
-          # The proxy's own secrets are unset first; what the spec sets
-          # comes after and wins.
-          env:
-            ChildEnv.without_proxy_secrets() ++
-              Enum.map(env, fn {k, v} -> {to_charlist(k), to_charlist(v)} end)
+          env: child_env(spec, env)
         ] ++ if(spec[:cd], do: [cd: spec.cd], else: [])
 
       {:ok, Port.open({:spawn_executable, "/bin/sh"}, options)}

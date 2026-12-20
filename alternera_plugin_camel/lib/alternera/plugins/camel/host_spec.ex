@@ -70,6 +70,7 @@ defmodule Alternera.Plugins.Camel.HostSpec do
       args: args,
       cd: root,
       env: Keyword.get(opts, :env, []),
+      inherit_env: Keyword.get(opts, :inherit_env, []),
       log_path: Keyword.get(opts, :log_path, Path.join(root, "logs/host.log"))
     }
   end
