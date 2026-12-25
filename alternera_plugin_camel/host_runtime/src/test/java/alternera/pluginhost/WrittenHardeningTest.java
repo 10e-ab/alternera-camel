@@ -124,6 +124,27 @@ class WrittenHardeningTest {
         return errors;
     }
 
+    // --- a placeholder the text does not show ---------------------------
+
+    // YAML reads an escape, or a quoted scalar continued on the next line,
+    // into {{sys:…}}, which Camel fills in from the host.
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "setBody: {constant: \"\\x7b{sys:alternera.hardening.probe}}\"}",
+        "setBody: {constant: \"\\u007b\\u007bsys:alternera.hardening.probe}}\"}",
+        "setBody: {constant: \"{\\\n          {sys:alternera.hardening.probe}}\"}",
+        "setBody: {simple: \"{{sys:alternera.hardening.\\\n          probe}}\"}",
+        "to: \"probe:x?dataSource=\\x7b{sys:alternera.hardening.probe}}\"",
+    })
+    void aPlaceholderSpelledByYamlIsRefused(String step) {
+        String text = document(step);
+        assertFalse(WrittenGuard.PLACEHOLDER.matcher(text).find(), "the text shows no placeholder");
+        WrittenGuard.Refused refused = refused(text, Map.of());
+        assertTrue(refused.getMessage().contains("is not a variable or secret"), refused.getMessage());
+        assertEquals(7, refused.line);
+        assertEquals(1, errors(text, Map.of()).size(), errors(text, Map.of()).toString());
+    }
+
     // --- simple where the guard did not read it -------------------------
 
     // Camel's reifiers evaluate a name that holds ${…} as simple.

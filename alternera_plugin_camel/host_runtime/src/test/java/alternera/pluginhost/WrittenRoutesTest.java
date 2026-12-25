@@ -151,7 +151,7 @@ class WrittenRoutesTest {
     @Test
     void aDocumentDefinedAgainWhileItsEvictionRemovesItKeepsWhatItHolds() throws Exception {
         written = written(1);
-        String stuck = document("stuck", "to: stopping:x") + "        - setBody: {constant: \"{{secret.PW}}\"}\n";
+        String stuck = document("stuck", "to: \"stopping:x?key=RAW({{secret.PW}})\"");
         Map<String, String> values = Map.of("secret.PW", "hunter2-in-the-log");
         written.define(STUCK, "t", stuck, values);
 
@@ -181,6 +181,8 @@ class WrittenRoutesTest {
     private final class StoppingComponent extends DefaultComponent {
         @Override
         protected Endpoint createEndpoint(String uri, String remaining, Map<String, Object> parameters) {
+            // Its options are a test's own (a key to connect with).
+            parameters.clear();
             return new DefaultEndpoint(uri, this) {
                 @Override
                 public Producer createProducer() {

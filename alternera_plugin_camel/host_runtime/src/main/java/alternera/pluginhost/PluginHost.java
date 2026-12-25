@@ -291,7 +291,8 @@ public final class PluginHost {
                     RouteOutcome.Failure failure = RouteOutcome.failure(exchange, trace, scrubber);
                     reply = failure != null
                             ? error(failure, trace)
-                            : ok(exchange.getMessage().getBody(),
+                            : ok(scrubber.scrubBody(exchange.getMessage().getBody(),
+                                            exchange.getMessage().getHeader(Exchange.CONTENT_TYPE, String.class)),
                                     scrubber.scrubHeaders(CamelRuntime.answerHeaders(exchange.getMessage())), trace);
                 }
             } catch (CamelRuntime.UnknownOperation e) {

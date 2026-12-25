@@ -66,11 +66,19 @@ import org.snakeyaml.engine.v2.exceptions.YamlEngineException;
  *   <li><b>Placeholders</b>, over the whole text: {@code {{NAME}}} and
  *       {@code {{secret.NAME}}} whose key is in the definition's values, and
  *       nothing else, since Camel would read any other key from the host
- *       (its properties file, {@code env:}, {@code sys:}). Camel fills a
+ *       (its properties file, {@code env:}, {@code sys:}); checked on
+ *       the text and on each scalar as YAML reads it ({@link #scalars}),
+ *       since an escape spells one the text does not show. Camel fills a
  *       value in before it parses the expression or URI it is in, so a
  *       value the routes read holds no <code>${</code>, <code>$simple{</code> or
  *       <code>{{</code> ({@link #values}), and a URI is checked again
  *       with its values filled in ({@link #filled}).
+ *   <li><b>Secrets</b>: a {@code {{secret.NAME}}} only where it connects,
+ *       an option's value in the address of a {@code to} or {@code toD}
+ *       (after its {@code ?}, or in its {@code parameters}) and a bean's
+ *       properties ({@link #secretPlaces}).
+ *       Anywhere else, an expression, a name, a log message, it would be
+ *       the route's data, which whoever wrote the route could read back.
  *   <li><b>Steps</b>: the EIPs in {@link #STEPS} only; a split without an
  *       aggregation strategy, executor, onPrepare, resume strategy or
  *       watermark; a log without a logger bean, in simple; {@code
@@ -105,15 +113,22 @@ final class WrittenGuard {
     static final class Refused extends Exception {
         final Integer line;
         final Integer column;
+        /** A secret read where it would be data ({@link #secretPlaces}, {@link #misplaced}). */
+        final boolean secret;
 
         Refused(String message) {
             this(message, null, null);
         }
 
         Refused(String message, Integer line, Integer column) {
+            this(message, line, column, false);
+        }
+
+        private Refused(String message, Integer line, Integer column, boolean secret) {
             super(message);
             this.line = line;
             this.column = column;
+            this.secret = secret;
         }
 
         Map<String, Object> toMap() {
@@ -340,8 +355,158 @@ final class WrittenGuard {
         size(text, rules);
         placeholders(text, values);
         Parsed parsed = structure(text);
+        scalars(text, values);
+        List<Refused> misplaced = secretPlaces(text);
+        if (!misplaced.isEmpty()) throw misplaced.get(0);
         values(parsed.routes(), values);
         return parsed;
+    }
+
+    // How a secret's placeholder starts; its whole shape is PLACEHOLDER_KEY's.
+    private static final String SECRET = "{{secret.";
+    private static final Pattern SECRET_PLACEHOLDER = Pattern.compile("\\{\\{secret\\.[^{}]*}}");
+    private static final String SECRET_RULE = "a written route reads a secret only where it connects: as the "
+            + "value of an option in the address of a to or toD (after its ?, or in its parameters) and in a "
+            + "bean's properties. Anywhere else it would be the route's data. Put it in the option that needs "
+            + "it, wrapped in RAW(…), or read a variable, {{NAME}}, here";
+    private static final String PATH_RULE = "a secret is the value of an option, after the address's ? or in "
+            + "its parameters (…?password=RAW({{secret.NAME}})). Before the ? it is part of what the endpoint "
+            + "runs or names (a query, a file, a logger), which the route could answer";
+
+    // Where a YAML node is, for what a secret in it would be.
+    private enum Place { OTHER, ENDPOINT, ADDRESS, PARAMETERS, BEANS, PROPERTIES }
+
+    // Whether `uri` holds a secret before its options: in its path.
+    private static boolean secretInPath(String uri) {
+        int secret = uri.indexOf(SECRET);
+        int question = uri.indexOf('?');
+        return secret >= 0 && (question < 0 || secret < question);
+    }
+
+    /**
+     * Every {@code {{secret.NAME}}} of the document that is not where a
+     * secret connects, each with its line and column. A secret may be an
+     * option's value in the address of a {@code to} or {@code toD}: after
+     * the {@code ?} of the step's value or of its {@code uri}, or a value of
+     * its {@code parameters}; and a value of a bean's {@code properties}.
+     * Before the {@code ?} it is the address's path, what the endpoint runs
+     * or names ({@code sql:select '…'}), which a route can answer. In any other scalar, an
+     * expression, a name, a log message, an id, a key, Camel would fill it
+     * in as the route's data: a body, a header or a branch taken, which
+     * whoever wrote the route reads back.
+     *
+     * <p>Read from the YAML nodes, not the text, so a scalar is what Camel
+     * gets: an escape that spells the braces, or an alias of an address
+     * used in an expression, is seen where it is used. {@code text} is
+     * YAML ({@link #structure} has read it); one that is not finds nothing.
+     */
+    static List<Refused> secretPlaces(String text) {
+        List<Refused> found = new ArrayList<>();
+        Node document;
+        try {
+            document = new Compose(LoadSettings.builder().setLabel("routes").build()).composeString(text).orElse(null);
+        } catch (YamlEngineException e) {
+            return found;
+        }
+        if (!(document instanceof SequenceNode entries)) return found;
+        Map<Node, java.util.EnumSet<Place>> seen = new IdentityHashMap<>();
+        for (Node entry : entries.getValue()) {
+            boolean beans = entry instanceof MappingNode map && map.getValue().size() == 1
+                    && "beans".equals(scalar(map.getValue().get(0).getKeyNode()));
+            if (beans) {
+                MappingNode map = (MappingNode) entry;
+                secretPlaces(map.getValue().get(0).getKeyNode(), Place.OTHER, text, seen, found);
+                secretPlaces(map.getValue().get(0).getValueNode(), Place.BEANS, text, seen, found);
+            } else {
+                secretPlaces(entry, Place.OTHER, text, seen, found);
+            }
+        }
+        found.sort(java.util.Comparator.comparing((Refused r) -> r.line == null ? Integer.MAX_VALUE : r.line)
+                .thenComparing(r -> r.column == null ? Integer.MAX_VALUE : r.column));
+        return found;
+    }
+
+    // `place` is where `node` is. A node an alias repeats is read in each
+    // place it is used, once.
+    private static void secretPlaces(Node node, Place place, String text, Map<Node, java.util.EnumSet<Place>> seen,
+            List<Refused> found) {
+        if (node == null || !seen.computeIfAbsent(node, n -> java.util.EnumSet.noneOf(Place.class)).add(place)) return;
+        if (node instanceof ScalarNode scalar) {
+            // A scalar that is a parameter's or a property's value was
+            // passed over by its map below.
+            Matcher secret = SECRET_PLACEHOLDER.matcher(scalar.getValue());
+            boolean address = place == Place.ADDRESS;
+            if (address ? secretInPath(scalar.getValue()) : scalar.getValue().contains(SECRET)) {
+                String name = secret.find() ? secret.group() : SECRET + "…}}";
+                Position at = secretAt(text, scalar);
+                found.add(new Refused(
+                        name + (address ? " is in an address's path: " + PATH_RULE
+                                : " is not in an address: " + SECRET_RULE),
+                        at == null ? null : at.line, at == null ? null : at.column, true));
+            }
+        } else if (node instanceof SequenceNode list) {
+            // A list of beans is beans; any other list holds no address.
+            Place items = place == Place.BEANS ? Place.BEANS : Place.OTHER;
+            for (Node item : list.getValue()) secretPlaces(item, items, text, seen, found);
+        } else if (node instanceof MappingNode map) {
+            for (NodeTuple tuple : map.getValue()) {
+                String key = scalar(tuple.getKeyNode());
+                Node value = tuple.getValueNode();
+                secretPlaces(tuple.getKeyNode(), Place.OTHER, text, seen, found);
+                boolean one = value instanceof ScalarNode;
+                switch (place) {
+                    case OTHER -> {
+                        boolean endpoint = "to".equals(key) || "toD".equals(key);
+                        secretPlaces(value, !endpoint ? Place.OTHER : one ? Place.ADDRESS : Place.ENDPOINT,
+                                text, seen, found);
+                    }
+                    case ENDPOINT -> {
+                        if ("parameters".equals(key)) {
+                            secretPlaces(value, Place.PARAMETERS, text, seen, found);
+                        } else {
+                            secretPlaces(value, "uri".equals(key) && one ? Place.ADDRESS : Place.OTHER,
+                                    text, seen, found);
+                        }
+                    }
+                    case BEANS -> secretPlaces(value, "properties".equals(key) ? Place.PROPERTIES : Place.OTHER,
+                            text, seen, found);
+                    case PARAMETERS, PROPERTIES -> {
+                        if (!one) secretPlaces(value, Place.OTHER, text, seen, found);
+                    }
+                    // A scalar: never a map.
+                    case ADDRESS -> { }
+                }
+            }
+        }
+    }
+
+    // Where the scalar's secret is in the text: the first one written out
+    // inside it, else where the scalar starts (an escape spells it).
+    private static Position secretAt(String text, ScalarNode scalar) {
+        Mark start = scalar.getStartMark().orElse(null);
+        if (start == null) return null;
+        try {
+            int from = text.offsetByCodePoints(0, start.getIndex());
+            int to = scalar.getEndMark().map(end -> text.offsetByCodePoints(0, end.getIndex())).orElse(text.length());
+            int at = text.indexOf(SECRET, from);
+            if (at >= 0 && at < to) return position(text, at);
+        } catch (IndexOutOfBoundsException e) {
+            // The marks are not of this text: the scalar's own line stands.
+        }
+        return new Position(start.getLine() + 1, start.getColumn() + 1);
+    }
+
+    /**
+     * The model's side of {@link #secretPlaces}: {@code text}, an
+     * expression, a log message, an id, a description, a remove's name or
+     * pattern, a split's delimiter or a choice's precondition as Camel
+     * built it, holds no secret. Camel has not filled the placeholders in yet.
+     */
+    private static void misplaced(String where, String text) throws Refused {
+        if (text == null || !text.contains(SECRET)) return;
+        Matcher secret = SECRET_PLACEHOLDER.matcher(text);
+        throw new Refused(where + ": " + (secret.find() ? secret.group() : SECRET + "…}}")
+                + " is not in an address: " + SECRET_RULE, null, null, true);
     }
 
     /**
@@ -385,6 +550,43 @@ final class WrittenGuard {
                 Position at = position(text, m.start());
                 throw new Refused("{{" + key + "}} is not a variable or secret of the step's tenant; "
                         + "a written route reads {{NAME}} and {{secret.NAME}} only", at.line, at.column);
+            }
+        }
+    }
+
+    /**
+     * {@link #placeholders} again, on each scalar as YAML reads it, which
+     * is what Camel gets: an escape or a folded line spells a placeholder
+     * the text does not show (<code>"\x7b{env:HOME}}"</code>), and Camel
+     * would fill it in from the host. The refusal is at the scalar's
+     * start. {@code text} is YAML ({@link #structure} has read it).
+     */
+    static void scalars(String text, Map<String, String> values) throws Refused {
+        Node document;
+        try {
+            document = new Compose(LoadSettings.builder().setLabel("routes").build()).composeString(text).orElse(null);
+        } catch (YamlEngineException e) {
+            return;
+        }
+        scalars(document, values, Collections.newSetFromMap(new IdentityHashMap<>()));
+    }
+
+    private static void scalars(Node node, Map<String, String> values, Set<Node> seen) throws Refused {
+        if (node == null || !seen.add(node)) return;
+        if (node instanceof ScalarNode scalar) {
+            try {
+                placeholders(scalar.getValue(), values);
+            } catch (Refused refused) {
+                Mark start = scalar.getStartMark().orElse(null);
+                throw new Refused(refused.getMessage(), start == null ? null : start.getLine() + 1,
+                        start == null ? null : start.getColumn() + 1);
+            }
+        } else if (node instanceof SequenceNode list) {
+            for (Node item : list.getValue()) scalars(item, values, seen);
+        } else if (node instanceof MappingNode map) {
+            for (NodeTuple tuple : map.getValue()) {
+                scalars(tuple.getKeyNode(), values, seen);
+                scalars(tuple.getValueNode(), values, seen);
             }
         }
     }
@@ -664,6 +866,12 @@ final class WrittenGuard {
             String uri = route.getInput() == null ? null : route.getInput().getEndpointUri();
             Integer line = route.getInput() == null ? lineOf(route) : lineOf(route.getInput());
             String name = RouteInputs.direct(uri);
+            try {
+                misplaced("route " + label(route) + ", its id", route.getId());
+                misplaced("route " + label(route) + ", its description", route.getDescriptionText());
+            } catch (Refused refused) {
+                found.add(at(refused, lineOf(route)));
+            }
             if (name == null || name.startsWith("/")) {
                 found.add(new Refused("a written route starts at direct:<name>, not " + uri, line, null));
             } else if (!NAME.matcher(name).matches()) {
@@ -697,7 +905,8 @@ final class WrittenGuard {
     }
 
     private static Refused at(Refused refused, Integer line) {
-        return refused.line != null || line == null ? refused : new Refused(refused.getMessage(), line, null);
+        return refused.line != null || line == null ? refused
+                : new Refused(refused.getMessage(), line, null, refused.secret);
     }
 
     private static void walk(String route, List<ProcessorDefinition<?>> nodes, List<String> names, Rules rules,
@@ -719,6 +928,9 @@ final class WrittenGuard {
             throw new Refused(where + ": the step " + node.getShortName()
                     + " is not allowed in a written route");
         }
+        // What a step says of itself is read back in a trace or an error.
+        misplaced(where + ", its id", node.getId());
+        misplaced(where + ", its description", node.getDescriptionText());
         if (node instanceof ExpressionNode expression) expression(where, expression.getExpression(), rules);
         if (node instanceof ToDefinition to) {
             endpoint(where, to.getUri(), false, names, rules, values);
@@ -758,6 +970,7 @@ final class WrittenGuard {
             if (log.getLogLanguage() != null && !log.getLogLanguage().equals("simple")) {
                 throw new Refused(where + ": a log's message is in simple; it names no logLanguage");
             }
+            misplaced(where, log.getMessage());
             simple(where, log.getMessage());
         }
         // A watermark's expression is simple, its resume strategy a bean.
@@ -767,6 +980,25 @@ final class WrittenGuard {
                         || split.getWatermarkKey() != null || split.getWatermarkExpression() != null)) {
             throw new Refused(where + ": a split names no aggregation strategy, executor, onPrepare, "
                     + "resume strategy or watermark");
+        }
+        if (node instanceof RemoveHeaderDefinition remove) misplaced(where, remove.getName());
+        if (node instanceof RemovePropertyDefinition remove) misplaced(where, remove.getName());
+        if (node instanceof RemoveHeadersDefinition remove) {
+            misplaced(where, remove.getPattern());
+            misplaced(where, remove.getExcludePattern());
+        }
+        if (node instanceof RemovePropertiesDefinition remove) {
+            misplaced(where, remove.getPattern());
+            misplaced(where, remove.getExcludePattern());
+        }
+        if (node instanceof SplitDefinition split) misplaced(where, split.getDelimiter());
+        if (node instanceof ChoiceDefinition choice) misplaced(where, choice.getPrecondition());
+        // In another charset the answer's bytes are not text the scrub of
+        // the body reads (Scrubber.scrubBody).
+        if (node instanceof ConvertBodyDefinition convert && convert.getCharset() != null
+                && !convert.getCharset().equalsIgnoreCase("UTF-8")) {
+            throw new Refused(where + ": convertBodyTo converts in UTF-8 only, not " + RouteOutcome.cut(
+                    convert.getCharset(), 40));
         }
         if (node instanceof ConvertBodyDefinition convert && !CONVERT_TYPES.contains(convert.getType())) {
             throw new Refused(where + ": convertBodyTo converts to " + String.join(", ",
@@ -779,6 +1011,8 @@ final class WrittenGuard {
         if (node instanceof ChoiceDefinition choice) {
             for (WhenDefinition when : choice.getWhenClauses()) {
                 try {
+                    misplaced(where + " when, its id", when.getId());
+                    misplaced(where + " when, its description", when.getDescriptionText());
                     expression(where + " when", when.getExpression(), rules);
                     walk(route, when.getOutputs(), names, rules, values, found);
                 } catch (Refused refused) {
@@ -786,6 +1020,12 @@ final class WrittenGuard {
                 }
             }
             if (choice.getOtherwise() != null) {
+                try {
+                    misplaced(where + " otherwise, its id", choice.getOtherwise().getId());
+                    misplaced(where + " otherwise, its description", choice.getOtherwise().getDescriptionText());
+                } catch (Refused refused) {
+                    found.add(at(refused, lineOf(choice.getOtherwise())));
+                }
                 walk(route, choice.getOtherwise().getOutputs(), names, rules, values, found);
             }
         } else {
@@ -840,6 +1080,8 @@ final class WrittenGuard {
             throw new Refused(where + ": a result type is a java.lang type, not " + type);
         }
         String text = expression.getExpression();
+        // A constant too: text as it is, with its placeholders filled in.
+        misplaced(where, text);
         switch (language) {
             case "simple" -> simple(where, text);
             // Text as it is, never evaluated.
@@ -851,6 +1093,7 @@ final class WrittenGuard {
             // endToken and groupDelimiter: none of them holds ${.
             default -> {
                 for (Map.Entry<String, String> option : options(expression).entrySet()) {
+                    misplaced(where, option.getValue());
                     if (option.getValue().contains("${")) {
                         String what = option.getKey().equals("expression") ? "" : " (its " + option.getKey() + ")";
                         throw new Refused(where + ": ${…} is simple's; a " + language + " expression holds none"
@@ -902,6 +1145,11 @@ final class WrittenGuard {
     static void endpoint(String where, String uri, boolean dynamic, List<String> names, Rules rules,
             Map<String, String> values) throws Refused {
         endpoint(where, uri, dynamic, names, rules);
+        if (uri != null && secretInPath(uri)) {
+            Matcher secret = SECRET_PLACEHOLDER.matcher(uri);
+            throw new Refused(where + ": " + (secret.find() ? secret.group() : SECRET + "…}}")
+                    + " is in the address's path: " + PATH_RULE, null, null, true);
+        }
         filled(where, uri, values);
     }
 

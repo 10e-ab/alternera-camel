@@ -194,11 +194,13 @@ of a definition's `secret.NAME` values of at least four characters,
 replaces each value by its reference in one pass, the longest match
 first. Camel normalises an endpoint URI, so a value may show
 percent-encoded there: each is matched as written, form-encoded (a space
-as `+`), percent-encoded (a space as `%20`) and both with lower-case hex
-digits. `WrittenRoutes.acquire`
+as `+`), percent-encoded (a space as `%20`), both with lower-case hex
+digits, and as the inside of a JSON string when its escapes change it.
+`WrittenRoutes.acquire`
 hands a call its definition's scrubber with the endpoint
 (`CamelRuntime.Called`), and both channels scrub the trace labels (before
-they are cut), the failure's message and the answer headers with it; a
+they are cut), the failure's message, the answer headers and the answer's
+body with it; a
 refused define, a failed check and a check's diagnostics are scrubbed with
 the frame's values. The host's stdout and stderr, its log file, go through
 `LogScrub`, which holds a line's bytes until its newline (a flush does
@@ -210,7 +212,41 @@ which removes the routes again. A line longer than 65536 bytes is written
 in parts, cut between characters, and a secret across a cut can stay. A
 call's unexpected failure (any exception the call itself throws) is
 scrubbed with the same union, since its definition is not known where it
-is caught. The answer's body is left as the route made it.
+is caught.
+
+The guard lets a route write a secret only where it connects (below), so
+a route cannot make one its body. The body is scrubbed all the same
+(`Scrubber.scrubBody`), as the backstop for a system that sends back what
+it was sent: a `String`; the keys and values of a map and the items of a
+list at any depth; a `byte[]` and an `InputStream` (read whole and
+answered as a stream again, so each channel treats it as it did) when
+they are text; any other object as the maps and lists Jackson reads it
+as (`PluginHost.JSON.convertValue`), which is what the channel would
+write. Numbers, booleans and null pass as they are, and so does an object
+Jackson cannot read, which the channel answers or fails on as before.
+Only values of at least 8 characters (`Scrubber.BODY_MIN_BYTES`) are
+taken out of a body: a body is the route's data, where a shorter value is
+also ordinary text (a number, a word), and replacing it would change what
+the caller gets.
+
+Bytes are text (`Scrubber.scrubBytes`) when they decode, strictly, in
+the charset the answer's `Content-Type` names or else in UTF-8, and are
+written back in the charset they were read in. Bytes that decode in
+neither are scrubbed byte for byte, read as ISO-8859-1 so that every
+other byte is kept, only under a `Content-Type` that says text, JSON, XML
+or a form (`text/*`, `…json`, `…xml`, `x-www-form-urlencoded`), where an
+ASCII value shows as it is in most charsets; under any other type, or
+none, they are an image or an archive and pass unharmed. Bytes that are
+valid UTF-8 are scrubbed whatever the type says, since a route sets its
+own `Content-Type`: an archive made only of text that holds a secret's
+value comes back changed. So that a route cannot put its body out of the
+scrub's reach, `convertBodyTo` takes no `charset` but UTF-8.
+
+A route of the host's own files is scrubbed the same way with the entry's
+secrets. The scrub finds a value as written or in the forms above, not
+one a system transformed (base64, a hash), and a call to a server a
+route's author controls hands that server the value: which hosts a route
+may call is the installation's `components` and nothing finer.
 
 A document may hold one `beans:` entry, a list of beans each with a
 `name` (a letter, then letters, digits and `_`, not a name in `beans`), a
@@ -278,7 +314,38 @@ and column:
 * *Text:* more than `max_bytes`; `$simple{`; a `{{…}}` placeholder other
   than `{{NAME}}` or `{{secret.NAME}}` whose key is among the definition's
   values, since Camel resolves any other key from the host (its properties
-  file, `env:`, `sys:`).
+  file, `env:`, `sys:`). The placeholders are checked on the text, for
+  the line and column, and again on each scalar as YAML reads it
+  (`WrittenGuard.scalars`), which is what Camel gets: an escape
+  (`"\x7b{env:HOME}}"`) or a quoted scalar continued on the next line
+  spells a placeholder the text does not show.
+* *Secrets* (`WrittenGuard.secretPlaces`): a `{{secret.NAME}}` anywhere
+  but an option's value in the address of a `to` or `toD` (after the `?`
+  of the step's value or of its `uri`, or a value of its `parameters`),
+  or a value of a bean's `properties`. Before the `?` it is the address's
+  path, what the endpoint runs or names (`sql:select '{{secret.NAME}}'`,
+  a file, a logger), which a route can answer, transformed where the
+  scrub of the body does not find it. In an expression (`simple`, `constant`, any language), a
+  name, a log message, an `id`, a `description`, a parameter's or
+  property's name, a bean's `name` or `type`, or any other scalar, Camel
+  would fill it in as data the route answers or branches on, which
+  whoever wrote the route reads back; `{{NAME}}` stays allowed there. The
+  check reads the YAML nodes (snakeyaml-engine's `Compose`), not the
+  text, so a scalar is what Camel gets: an escape that spells the braces
+  (`"\x7b{secret.NAME}}"`) and an alias of an address used as an
+  expression are refused where they are used. Each finding has the line
+  and column of the placeholder, and a check lists them all. The model
+  Camel built is read again (`WrittenGuard.misplaced`) for the texts that
+  become data: every expression's text (and, for a language besides the
+  guard's own, its other text options), a log's message, the `id` and
+  description of a route, of each step and of a choice's `when` and
+  `otherwise`, a remove's name, pattern and `excludePattern`, a split's
+  `delimiter`, a choice's `precondition`, and a `to`'s or `toD`'s uri
+  before its `?`. A request header is therefore no place for a
+  credential: a call over HTTP signs in with camel-http's own options
+  (`authBearerToken`, `authMethod`, `authUsername`, `authPassword`, the
+  `oauth2…` ones), and a key an API reads from a header of its own is
+  sent by a route of the host's files.
 * *Values* (`WrittenGuard.values`, `WrittenGuard.filled`): Camel fills a
   `{{NAME}}` in before it parses the expression, name or URI it is in, so
   the text checks alone would pass what a value turns into. A value a
@@ -313,7 +380,8 @@ and column:
   onPrepare, resume strategy or watermark (a `watermarkExpression` is
   simple); a log with a logger or a `logLanguage` other than `simple`
   (it names the language of the message, any the host has);
-  `convertBodyTo` a type outside `WrittenGuard.CONVERT_TYPES`.
+  `convertBodyTo` a type outside `WrittenGuard.CONVERT_TYPES`, or with a
+  `charset` other than UTF-8.
 * *Names:* a name that is not plain (`WrittenGuard.PLAIN_NAME`: a letter
   or `_`, then letters, digits, `_`, `.` and `-`) where a step sets or
   reads a header, exchange property or variable by name: `setHeader`,

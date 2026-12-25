@@ -109,10 +109,48 @@ wrote it. They stay off after the call: read such a header
 
 `{{NAME}}` reads the tenant's variable `NAME`, and `{{secret.NAME}}` its
 secret, when the step runs; the host never reads its own properties for a
-written route. A secret's value is taken out of what comes back: the
-trace, an error message, the answer's headers and the host's log show the
-reference instead (a secret shorter than 4 characters is left as it is:
-it would mask too much). The answer's body is left as the route made it.
+written route.
+
+A variable may be written anywhere a value is. A secret is for
+connecting, so it is written only as the value of a setting in an
+address, after the `?` of a `to` or `toD` or in its `parameters`, and in
+the `properties` of a connection the document defines:
+
+```yaml
+- to: "http://partner.example.com/orders?apiKey=RAW({{secret.PARTNER_KEY}})"
+```
+
+Anywhere else the check and the run refuse it on its line: in `setBody`,
+`setHeader`, `setProperty`, `setVariable`, a `simple` or `constant`
+expression, a `log` message, a `choice` or `filter` condition, an `id` or
+`description`, and in the part of an address before its `?` (a query, a
+file name). There the secret would be the route's data, which whoever
+can edit the route could read back.
+
+A call over HTTP signs in with the address's own settings, not with a
+header a step sets:
+
+| To send | Write in the address |
+|---|---|
+| `Authorization: Bearer …` | `authBearerToken=RAW({{secret.TOKEN}})` |
+| `Authorization: Basic …` | `authMethod=Basic&authUsername={{USER}}&authPassword=RAW({{secret.PASSWORD}})` |
+| An OAuth 2 client's token | `oauth2ClientId={{CLIENT}}&oauth2ClientSecret=RAW({{secret.CLIENT_SECRET}})&oauth2TokenEndpoint=…` |
+| A key the API reads from the query | `apiKey=RAW({{secret.PARTNER_KEY}})` |
+
+A key an API reads from a header of its own (`X-Api-Key`) cannot be sent
+from a written route. Call the API from one of the host's own routes,
+which the installation writes, or with a Request step.
+
+A secret's value is also taken out of what comes back, should the system
+a route calls send it back: the trace, an error message, the answer's
+headers and body and the host's log show the reference,
+`{{secret.NAME}}`, instead. This finds the value as written, URL-encoded
+or inside JSON text, not one the other system changed, and a body that is
+not text (an image, an archive) is left as it is. A secret shorter than 4
+characters is not taken out, nor one shorter than 8 from a body: so short
+a value is also ordinary text, and replacing it would change the answer.
+Keep secrets a route reads at 8 characters or more. `convertBodyTo`
+converts in UTF-8 only.
 
 A value is text, never part of the route: a variable or secret a route
 reads may not hold `${` or `{{`, nor make one with the text or value
@@ -126,7 +164,8 @@ document whose values break this, naming the variable, not its value.
 
 A `beans:` entry defines connections the document's routes name as
 `#name`: each a `name`, a `type` the host allows, and `properties`, each
-one value, which may read `{{NAME}}` and `{{secret.NAME}}`.
+one value, which may read `{{NAME}}` and `{{secret.NAME}}` (a `name` or
+`type` reads no secret).
 
 ```yaml
 - beans:
