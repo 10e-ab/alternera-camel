@@ -408,9 +408,28 @@ final class WrittenRoutes {
             diagnostics.add(diagnostic("error", e.getMessage(), e.line, e.column));
             return answer;
         }
+        // The placeholders as YAML reads each scalar, which an escape may
+        // spell: not when the text has one refused already.
+        if (!textRefused) {
+            try {
+                WrittenGuard.scalars(text, values);
+            } catch (WrittenGuard.Refused e) {
+                diagnostics.add(diagnostic("error", e.getMessage(), e.line, e.column));
+                textRefused = true;
+            }
+        }
+        // Every secret that is not in an address, each where it is written.
+        // The model's findings of the same are then left out below: one
+        // finding for one line.
+        List<WrittenGuard.Refused> misplaced = WrittenGuard.secretPlaces(text);
+        for (WrittenGuard.Refused e : misplaced) {
+            diagnostics.add(diagnostic("error", e.getMessage(), e.line, e.column));
+        }
         // Before Camel reads the text, as a define checks them. Not when a
         // placeholder is refused already: one finding for one line.
-        if (!textRefused) {
+        if (!misplaced.isEmpty()) {
+            textRefused = true;
+        } else if (!textRefused) {
             try {
                 WrittenGuard.values(parsed.routes(), values);
             } catch (WrittenGuard.Refused e) {
@@ -429,6 +448,7 @@ final class WrittenRoutes {
         List<WrittenGuard.Refused> found = new ArrayList<>();
         List<String> names =
                 WrittenGuard.modelFindings(routes, rules.withBeans(parsed.beanNames()), values, found);
+        if (!misplaced.isEmpty()) found.removeIf(r -> r.secret);
         WrittenGuard.componentFindings(context, routes, rules, found);
         // Listed with a refused placeholder too, so fixing one does not
         // uncover the other; a bean is then not started with the routes.

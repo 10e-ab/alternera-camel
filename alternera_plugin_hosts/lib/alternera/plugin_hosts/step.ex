@@ -34,8 +34,9 @@ defmodule Alternera.PluginHosts.Step do
   and `{{secret.NAME}}`: the step sends their values beside the text
   (`PluginHosts.Definition`), the host builds the routes with them as
   Camel properties, and both the host and the step take the secrets out of
-  the trace, the headers and the errors that come back
-  (`Plugin.Secret.scrub/2`). A reference that does not resolve fails the
+  the trace, the headers, the errors and the body that come back
+  (`Plugin.Secret.scrub/2`; a body that is not UTF-8 text is left as it
+  is). A reference that does not resolve fails the
   step `unresolved_variable` before anything is sent. A call of a route
   of the host's own files has the secrets the host's entry lists
   (`PluginHosts.variables/1`) taken out the same way.
@@ -804,24 +805,82 @@ defmodule Alternera.PluginHosts.Step do
   end
 
   # What the host answered for a written document, its secret values
-  # taken out of everything but the answer's body (the route's output,
-  # which a route that puts a secret there means to): the trace, the
-  # headers, an error's message and details. The host scrubs them before
+  # taken out: the trace, the headers, an error's message and details, and
+  # the answer's body (`scrubbed_body/2`). The host scrubs them before
   # they leave it; this is the proxy's own guard. Nil passes.
   # A route of the host's files: the secrets its entry lists (none when
   # they do not resolve: the members then hold none newer).
-  defp scrubbed(result, secrets) when secrets == %{}, do: result
+  @doc false
+  def scrubbed(result, secrets) when secrets == %{}, do: result
 
-  defp scrubbed({:ok, %{} = values}, secrets) do
+  def scrubbed({:ok, %{} = values}, secrets) do
     {:ok,
      Map.new(values, fn
-       {"body", body} -> {"body", body}
+       {"body", body} -> {"body", scrubbed_body(body, body_secrets(secrets), nil)}
        {key, value} -> {key, Secret.scrub(value, secrets)}
      end)}
   end
 
-  defp scrubbed({:ok, _body, _content_type} = answered, _secrets), do: answered
-  defp scrubbed(failed, secrets), do: Secret.scrub(failed, secrets)
+  def scrubbed({:ok, body, content_type}, secrets),
+    do: {:ok, scrubbed_body(body, body_secrets(secrets), content_type), content_type}
+
+  def scrubbed(failed, secrets), do: Secret.scrub(failed, secrets)
+
+  # The shortest secret taken out of a body, as the Camel host's
+  # `Scrubber.BODY_MIN_BYTES`: a body is the route's data, where a short
+  # value is also ordinary text, and replacing it would change the answer.
+  @body_min_bytes 8
+
+  # The secrets to take out of a body, and those of them that read
+  # otherwise inside a JSON string (a `"` or `\` escaped), in that form:
+  # a text body may be JSON a server made.
+  defp body_secrets(secrets) do
+    long =
+      for {"secret." <> _name = key, value} <- secrets,
+          is_binary(value) and byte_size(value) >= @body_min_bytes,
+          into: %{},
+          do: {key, value}
+
+    escaped =
+      for {key, value} <- long,
+          form = value |> Jason.encode!() |> binary_part(1, byte_size(Jason.encode!(value)) - 2),
+          form != value,
+          into: %{},
+          do: {key, form}
+
+    {long, escaped}
+  end
+
+  # An answer's body: text scrubbed, in a map or list at any depth (a
+  # map's keys too). A binary that is not UTF-8 is scrubbed byte for byte
+  # only under a Content-Type that says text, JSON, XML or a form (an
+  # ISO-8859-1 page, say); under any other, or none, it is an image or an
+  # archive and is left as it is: replacing bytes in it would break it.
+  defp scrubbed_body(body, {long, escaped}, content_type) when is_binary(body) do
+    if String.valid?(body) or textual?(content_type),
+      do: body |> Secret.scrub(long) |> Secret.scrub(escaped),
+      else: body
+  end
+
+  defp scrubbed_body(body, secrets, _content_type) when is_map(body) and not is_struct(body) do
+    Map.new(body, fn {key, value} ->
+      {scrubbed_body(key, secrets, nil), scrubbed_body(value, secrets, nil)}
+    end)
+  end
+
+  defp scrubbed_body(body, secrets, _content_type) when is_list(body),
+    do: Enum.map(body, &scrubbed_body(&1, secrets, nil))
+
+  defp scrubbed_body(body, _secrets, _content_type), do: body
+
+  defp textual?(content_type) when is_binary(content_type) do
+    Regex.match?(
+      ~r{^\s*(?:text/|[a-z0-9.+-]+/(?:[a-z0-9.+-]*[+.-])?(?:json|xml|x-www-form-urlencoded)\b)}i,
+      content_type
+    )
+  end
+
+  defp textual?(_content_type), do: false
 
   # What to take out of what the host answered: a written document's values,
   # or for a route of the host's own files the secrets its entry lists.
@@ -1615,7 +1674,7 @@ defmodule Alternera.PluginHosts.Step do
         # variables and secrets it reads (`Plugin.Secret.values/4`).
         reveal: true,
         description:
-          "The #{step.op_noun}s written here, as a YAML document of route: entries, when the step does not call one of the host's own. The #{step.op_key} setting then names the entry: a route of the document whose from is direct:<#{step.op_key}>. Needs a host whose entry has written_routes, whose rules say which components, languages, beans and host routes the document may use. One beans: entry may define connections the routes name as #name (each a name, a type the host lists and its properties), shared with every step that defines the same one. The routes read the tenant's variables and secrets as {{NAME}} and {{secret.NAME}}: their values go to the host beside the text, which Camel resolves them in, and no other {{…}} is allowed."
+          "The #{step.op_noun}s written here, as a YAML document of route: entries, when the step does not call one of the host's own. The #{step.op_key} setting then names the entry: a route of the document whose from is direct:<#{step.op_key}>. Needs a host whose entry has written_routes, whose rules say which components, languages, beans and host routes the document may use. One beans: entry may define connections the routes name as #name (each a name, a type the host lists and its properties), shared with every step that defines the same one. The routes read the tenant's variables and secrets as {{NAME}} and {{secret.NAME}}: their values go to the host beside the text, which Camel resolves them in, and no other {{…}} is allowed. A secret is written only where a route connects, an endpoint's address or a connection's properties; a value the route answers or sets reads a variable."
       }
     ]
   end

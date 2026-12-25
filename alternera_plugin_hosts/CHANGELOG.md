@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `PluginHosts.Step` scrubs the answer's body of a written document's
+  secrets (and, for a route of the host's own files, of the entry's), as
+  it did the trace, the headers and errors: text, and a map or list at
+  any depth, over the port and over HTTP, for secrets of at least 8
+  bytes. A binary that is not valid UTF-8 is scrubbed only under a
+  content type that says text, and otherwise left as it is.
+
 ## 0.9.5 (2026-12-20)
 
 A host's process starts from an allowlist of the node's environment, not

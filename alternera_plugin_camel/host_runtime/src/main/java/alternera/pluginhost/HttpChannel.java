@@ -276,7 +276,8 @@ final class HttpChannel {
             trace.putInto(error);
             return Answer.error(500, error);
         }
-        return Answer.of(exchange.getMessage().getBody(), exchange.getMessage().getHeader(Exchange.CONTENT_TYPE, String.class))
+        String answered = exchange.getMessage().getHeader(Exchange.CONTENT_TYPE, String.class);
+        return Answer.of(scrubber.scrubBody(exchange.getMessage().getBody(), answered), answered)
                 .with(scrubber.scrubHeaders(CamelRuntime.answerHeaders(exchange.getMessage())))
                 .traced(trace);
     }

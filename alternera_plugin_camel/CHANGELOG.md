@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+A written route uses a tenant secret to connect and cannot make it data,
+and one more way around the guard is closed. A host that takes written
+routes must be rebuilt (`build_hosts.sh`).
+
+- Security: a placeholder spelled with a YAML escape or a continued
+  line (`"\x7b{env:HOME}}"`) passed the placeholder check, which read the
+  text only, and Camel filled it in from the host's environment, system
+  properties or properties file. The check now also reads each scalar as
+  YAML reads it.
+
+- `{{secret.NAME}}` is refused anywhere but an option's value in the
+  address of a `to` or `toD` (after its `?`, or in its `parameters`) and
+  a bean's `properties`: in `setBody`, `setHeader`, `setProperty`,
+  `setVariable`, a `simple` or `constant` expression, a `log` message, a
+  `choice` or `filter` condition, an `id`, a `description` or an
+  address's path (`sql:select '{{secret.NAME}}'`) it is an error on its
+  line and column, in the check and when the step runs. A document that
+  read a secret there no longer defines; `{{NAME}}` is allowed where it
+  was. A call over HTTP signs in with the address's options
+  (`authBearerToken`, `authMethod=Basic`, the `oauth2…` ones): a
+  credential in a header a step sets is refused.
+- The answer's body is scrubbed of the secrets' values of at least 8
+  characters, as the trace, the headers and errors were: text, a map or
+  list at any depth, and bytes that are text in the answer's charset or
+  UTF-8. Other bytes pass as they are. A route of the host's own files
+  that answered one of its entry's secrets in the body now answers the
+  reference.
+- `convertBodyTo` takes no `charset` but UTF-8.
+
 ## 0.9.5 (2026-12-20)
 
 A Camel host's JVM starts from an allowlist of the proxy's environment
