@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.6 (2026-12-25)
 
 A written route uses a tenant secret to connect and cannot make it data,
 and one more way around the guard is closed. A host that takes written
@@ -11,7 +11,6 @@ routes must be rebuilt (`build_hosts.sh`).
   text only, and Camel filled it in from the host's environment, system
   properties or properties file. The check now also reads each scalar as
   YAML reads it.
-
 - `{{secret.NAME}}` is refused anywhere but an option's value in the
   address of a `to` or `toD` (after its `?`, or in its `parameters`) and
   a bean's `properties`: in `setBody`, `setHeader`, `setProperty`,

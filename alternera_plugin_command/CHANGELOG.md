@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.6 (2026-12-25)
+
+A Command step's answer body is scrubbed of the secrets its host's entry
+lists (`alternera_plugin_hosts` 0.9.6), as its trace, headers and errors
+were: a secret of at least 8 bytes in it is answered as its reference.
+
 ## 0.9.5 (2026-12-20)
 
 A command host's program starts from an allowlist of the proxy's

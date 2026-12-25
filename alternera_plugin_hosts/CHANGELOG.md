@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.6 (2026-12-25)
 
 - `PluginHosts.Step` scrubs the answer's body of a written document's
   secrets (and, for a route of the host's own files, of the entry's), as
